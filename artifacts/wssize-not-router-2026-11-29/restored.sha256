@@ -1,4 +1,0 @@
-3db79526e9aeeed0110bb8e5b95c4a39484a53ffc6311945e71cc98ba8dde06d  /opt/zapret2/config
-89118e8bdd16f575a8340316a0d305aea84dd209fd2f7178dff05ddd148e16e9  /opt/zator/lua/wssize-ramp.lua
-f64692e6c4f52d14597424713e2fba6d7ebb43ae83e38a1d941c89ec384e2812  /opt/zator/tools/wssize-ramp-firewall.sh
-f64692e6c4f52d14597424713e2fba6d7ebb43ae83e38a1d941c89ec384e2812  /opt/zapret2/init.d/openwrt/custom.d/90-z2r-wssize-ramp.sh

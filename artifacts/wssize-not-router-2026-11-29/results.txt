@@ -1,7 +1,0 @@
-data trial=1 curl: (28) Connection timed out after 4002 milliseconds
-http=000 connect=0.000000 tls=0.000000 total=4.002246
-any trial=1 http=204 connect=0.025175 tls=0.401699 total=0.427710
-any trial=2 http=204 connect=0.023449 tls=0.397067 total=0.423404
-any trial=3 http=204 connect=0.025711 tls=0.401245 total=0.426647
-any trial=4 http=204 connect=0.027826 tls=0.414503 total=0.442395
-any trial=5 http=204 connect=0.026744 tls=0.408367 total=0.436587

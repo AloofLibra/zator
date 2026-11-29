@@ -1,3 +1,0 @@
-curl: (28) Connection timed out after 15002 milliseconds
-T05-5 code=000 connect=0.000000 tls=0.000000 ttfb=0.000000
-CURL_RC=28
