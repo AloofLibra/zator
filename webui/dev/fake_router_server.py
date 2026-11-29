@@ -2295,22 +2295,26 @@ class FakeRouterState:
         return {
             "enabled": config_get_var(self.cfg_text, "Z2R_WSSIZE_RAMP_ENABLE") == "1",
             "mode": config_get_var(self.cfg_text, "Z2R_WSSIZE_RAMP_MODE") or "full",
+            "probe": config_get_var(self.cfg_text, "Z2R_WSSIZE_RAMP_PROBE") or "data",
             "scale": scale if 0 <= scale <= 14 else 1,
             "googlevideo_ips": 0,
             "googlevideo_local_collection": "unsupported",
         }
 
-    def apply_wssize_ramp(self, enabled, mode, scale):
+    def apply_wssize_ramp(self, enabled, mode, scale, probe="data"):
         if enabled not in ("0", "1"):
             raise ValueError("Некорректный флаг включения")
-        if mode not in ("full", "lite"):
-            raise ValueError("Режим должен быть full или lite")
+        if mode not in ("full", "lite", "wssize_not"):
+            raise ValueError("Некорректный режим wssize_ramp")
+        if probe not in ("data", "any"):
+            raise ValueError("Probe должен быть data или any")
         if not re.match(r"^[0-9]+$", scale) or int(scale) > 14:
             raise ValueError("Scale должен быть целым числом от 0 до 14")
         if enabled == "1" and "--lua-desync=wssize_ramp" not in self.cfg_text:
             raise ValueError("Профиль wssize_ramp отсутствует в config")
         for name, value in (("Z2R_WSSIZE_RAMP_ENABLE", enabled),
                             ("Z2R_WSSIZE_RAMP_MODE", mode),
+                            ("Z2R_WSSIZE_RAMP_PROBE", probe),
                             ("Z2R_WSSIZE_RAMP_SCALE", scale)):
             self.cfg_text = config_set_var(self.cfg_text, name, value)
         self._save_config()
@@ -3350,10 +3354,11 @@ class FakeRouterHandler(BaseHTTPRequestHandler):
                 try:
                     with self.state.lock:
                         result = self.state.apply_wssize_ramp(
-                            params.get("value", ""), params.get("mode", ""), params.get("scale", ""))
-                        self._log("POST {0} | wssize_ramp enabled={1} mode={2} scale={3}".format(
+                            params.get("value", ""), params.get("mode", ""), params.get("scale", ""),
+                            params.get("probe", "data"))
+                        self._log("POST {0} | wssize_ramp enabled={1} mode={2} scale={3} probe={4}".format(
                             parsed.path, params.get("value"),
-                            params.get("mode"), params.get("scale")))
+                            params.get("mode"), params.get("scale"), params.get("probe")))
                         self._send_json(result)
                 except ValueError as e:
                     self._send_error_json(400, str(e))

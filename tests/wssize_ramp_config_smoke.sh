@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 CONFIG="$ROOT/config.default"
@@ -42,7 +42,13 @@ backup_smart_set_wssize_ramp "$CFG" 1 lite 8
 [ "$(config_get_var "$CFG" Z2R_WSSIZE_RAMP_ENABLE)" = 1 ]
 [ "$(config_get_var "$CFG" Z2R_WSSIZE_RAMP_MODE)" = lite ]
 [ "$(config_get_var "$CFG" Z2R_WSSIZE_RAMP_SCALE)" = 8 ]
+backup_smart_set_wssize_ramp "$CFG" 1 wssize_not 8 any
+[ "$(config_get_var "$CFG" Z2R_WSSIZE_RAMP_MODE)" = wssize_not ]
+[ "$(config_get_var "$CFG" Z2R_WSSIZE_RAMP_PROBE)" = any ]
+backup_smart_set_wssize_ramp "$CFG" 1 lite 8
+[ "$(config_get_var "$CFG" Z2R_WSSIZE_RAMP_PROBE)" = any ]
 if backup_smart_set_wssize_ramp "$CFG" 1 other 5; then exit 1; fi
+if backup_smart_set_wssize_ramp "$CFG" 1 wssize_not 5 invalid; then exit 1; fi
 if backup_smart_set_wssize_ramp "$CFG" 1 full 15; then exit 1; fi
 [ "$(config_get_var "$CFG" Z2R_WSSIZE_RAMP_MODE)" = lite ]
 backup_smart_set_wssize_ramp "$CFG" 0 full 1

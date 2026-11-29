@@ -12,6 +12,15 @@ export Z2R_GV_LISTENER
 printf '# googlevideo IPv4; generated=test\n188.244.8.77\n188.244.8.78\n' > "$TMP.ips"
 get_postchain() { echo postnat; }; get_prechain() { echo prenat; }
 nft() {
+  if [ "$1" = -a ] && [ "$2" = list ] && [ "$3" = chain ]; then
+    awk -v chain="$6" '$1 == chain { print $0 " # handle " NR }' "$TMP.rules"
+    return 0
+  fi
+  if [ "$1" = delete ] && [ "$2" = rule ]; then
+    awk -v n="$7" 'NR != n' "$TMP.rules" > "$TMP.rules.tmp"
+    mv "$TMP.rules.tmp" "$TMP.rules"
+    return 0
+  fi
   if [ "$1" = list ] && [ "$2" = set ]; then
     [ "$NFT_SET_CREATED" = 1 ] || return 1
     [ ! -s "$TMP.set" ] || { printf 'elements = { '; paste -sd, "$TMP.set"; printf ' }\n'; }
@@ -60,6 +69,14 @@ Z2R_WSSIZE_RAMP_MODE=lite
 zapret_custom_firewall_nft
 [ "$(wc -l < "$TMP.rules" | tr -d ' ')" = 2 ] || { echo "Lite installed late packet rules" >&2; exit 1; }
 ! grep -q 'ct original packets\|ct reply packets' "$TMP.rules"
+
+# Zero Window Probe must continue intercepting both directions until Lua opens the window.
+: > "$TMP.rules"
+Z2R_WSSIZE_RAMP_MODE=wssize_not
+zapret_custom_firewall_nft
+[ "$(wc -l < "$TMP.rules" | tr -d ' ')" = 4 ] || { echo "wssize_not missed late ACK rules" >&2; exit 1; }
+grep -Fq 'ct original packets > 20' "$TMP.rules"
+grep -Fq 'ct reply packets > 10' "$TMP.rules"
 
 # Disabled callback adds no rules and never flushes dnsmasq's live set.
 Z2R_WSSIZE_RAMP_ENABLE=0

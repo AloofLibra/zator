@@ -1,0 +1,284 @@
+2026-11-29 15:47:32.795696 wan   Out IP (tos 0x0, ttl 64, id 22969, offset 0, flags [DF], proto TCP (6), length 60)
+    192.168.1.37.55204 > 142.251.152.119.443: Flags [S], cksum 0x4d12 (correct), seq 3782499753, win 0, options [mss 1460,sackOK,TS val 2029748277 ecr 0,nop,wscale 6], length 0
+2026-11-29 15:47:32.820653 wan   In  IP (tos 0x80, ttl 120, id 0, offset 0, flags [DF], proto TCP (6), length 60)
+    142.251.152.119.443 > 192.168.1.37.55204: Flags [S.], cksum 0xc69c (correct), seq 2366906516, ack 3782499754, win 65535, options [mss 1412,sackOK,TS val 2898275369 ecr 2029748277,nop,wscale 8], length 0
+2026-11-29 15:47:32.822249 wan   Out IP (tos 0x0, ttl 64, id 22970, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.55204 > 142.251.152.119.443: Flags [.], cksum 0xf51e (correct), seq 1, ack 1, win 0, options [nop,nop,TS val 2029748304 ecr 2898275369], length 0
+2026-11-29 15:47:32.864709 wan   Out IP (tos 0x0, ttl 64, id 22971, offset 0, flags [DF], proto TCP (6), length 732)
+    192.168.1.37.55204 > 142.251.152.119.443: Flags [P.], cksum 0x3e47 (correct), seq 4294964297:4294964977, ack 1, win 0, options [nop,nop,TS val 2029748341 ecr 2898275369], length 680
+2026-11-29 15:47:32.864755 wan   Out IP (tos 0x0, ttl 64, id 22971, offset 0, flags [DF], proto TCP (6), length 732)
+    192.168.1.37.55204 > 142.251.152.119.443: Flags [P.], cksum 0x3e47 (correct), seq 4294964297:4294964977, ack 1, win 0, options [nop,nop,TS val 2029748341 ecr 2898275369], length 680
+2026-11-29 15:47:32.865788 wan   Out IP (tos 0x0, ttl 64, id 22972, offset 0, flags [DF], proto TCP (6), length 194)
+    192.168.1.37.55204 > 142.251.152.119.443: Flags [P.], cksum 0xb2d7 (correct), seq 135:277, ack 1, win 0, options [nop,nop,TS val 2029748341 ecr 2898275369], length 142
+2026-11-29 15:47:32.866067 wan   Out IP (tos 0x0, ttl 64, id 22973, offset 0, flags [DF], proto TCP (6), length 63)
+    192.168.1.37.55204 > 142.251.152.119.443: Flags [P.], cksum 0x1e48 (correct), seq 124:135, ack 1, win 0, options [nop,nop,TS val 2029748341 ecr 2898275369], length 11
+2026-11-29 15:47:32.866727 wan   Out IP (tos 0x0, ttl 64, id 22974, offset 0, flags [DF], proto TCP (6), length 175)
+    192.168.1.37.55204 > 142.251.152.119.443: Flags [P.], cksum 0x537a (correct), seq 1:124, ack 1, win 0, options [nop,nop,TS val 2029748341 ecr 2898275369], length 123
+2026-11-29 15:47:32.890279 wan   In  IP (tos 0x80, ttl 120, id 13986, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.55204: Flags [.], cksum 0x5131 (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 2898275439 ecr 2029748304,nop,nop,sack 1 {4294964297:4294964977}], length 0
+2026-11-29 15:47:32.890279 wan   In  IP (tos 0x80, ttl 120, id 13987, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.55204: Flags [.], cksum 0x5131 (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 2898275439 ecr 2029748304,nop,nop,sack 1 {4294964297:4294964977}], length 0
+2026-11-29 15:47:32.891220 wan   In  IP (tos 0x80, ttl 120, id 13988, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.55204: Flags [.], cksum 0x3acf (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 2898275439 ecr 2029748304,nop,nop,sack 1 {135:277}], length 0
+2026-11-29 15:47:32.891220 wan   In  IP (tos 0x80, ttl 120, id 13989, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.55204: Flags [.], cksum 0x3ada (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 2898275439 ecr 2029748304,nop,nop,sack 1 {124:277}], length 0
+2026-11-29 15:47:32.892382 wan   In  IP (tos 0x80, ttl 120, id 13990, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.55204: Flags [.], cksum 0xef84 (correct), seq 1, ack 277, win 1049, options [nop,nop,TS val 2898275441 ecr 2029748341], length 0
+2026-11-29 15:47:33.136044 wan   In  IP (tos 0x80, ttl 120, id 13991, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.55204: Flags [.], cksum 0xee90 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2898275685 ecr 2029748341], length 0
+2026-11-29 15:47:33.137015 wan   Out IP (tos 0x0, ttl 64, id 22972, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.55204 > 142.251.152.119.443: Flags [.], cksum 0xf287 (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029748619 ecr 2898275441], length 0
+2026-11-29 15:47:33.617080 wan   In  IP (tos 0x80, ttl 120, id 13992, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.55204: Flags [.], cksum 0xeb9a (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2898276165 ecr 2029748619], length 0
+2026-11-29 15:47:34.560801 wan   In  IP (tos 0x80, ttl 120, id 13993, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.55204: Flags [.], cksum 0xe7ea (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2898277109 ecr 2029748619], length 0
+2026-11-29 15:47:34.562008 wan   Out IP (tos 0x0, ttl 64, id 22973, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.55204 > 142.251.152.119.443: Flags [.], cksum 0xecf6 (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029750044 ecr 2898275441], length 0
+2026-11-29 15:47:36.416581 wan   In  IP (tos 0x80, ttl 120, id 13994, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.55204: Flags [.], cksum 0xdb19 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2898278965 ecr 2029750044], length 0
+2026-11-29 15:47:36.417739 wan   Out IP (tos 0x0, ttl 64, id 22974, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.55204 > 142.251.152.119.443: Flags [.], cksum 0xe5b6 (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029751900 ecr 2898275441], length 0
+2026-11-29 15:47:40.128705 wan   In  IP (tos 0x80, ttl 120, id 13995, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.55204: Flags [.], cksum 0xc559 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2898282677 ecr 2029751900], length 0
+2026-11-29 15:47:40.129298 wan   Out IP (tos 0x0, ttl 64, id 22975, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.55204 > 142.251.152.119.443: Flags [.], cksum 0xd737 (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029755611 ecr 2898275441], length 0
+2026-11-29 15:47:41.242858 wan   In  IP (tos 0x80, ttl 121, id 12688, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.56790: Flags [.], cksum 0x5385 (correct), seq 3929322569, ack 3570634472, win 1050, options [nop,nop,TS val 2855010740 ecr 2029727541], length 0
+2026-11-29 15:47:41.243594 wan   Out IP (tos 0x80, ttl 64, id 0, offset 0, flags [DF], proto TCP (6), length 40)
+    192.168.1.37.56790 > 142.251.152.119.443: Flags [R], cksum 0x8352 (correct), seq 3570634472, win 0, length 0
+2026-11-29 15:47:47.425188 wan   In  IP (tos 0x80, ttl 120, id 13996, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.55204: Flags [.], cksum 0x9a59 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2898289974 ecr 2029755611], length 0
+2026-11-29 15:47:47.425842 wan   Out IP (tos 0x0, ttl 64, id 22976, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.55204 > 142.251.152.119.443: Flags [.], cksum 0xbab7 (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029762907 ecr 2898275441], length 0
+2026-11-29 15:47:47.803224 wan   Out IP (tos 0x0, ttl 64, id 22977, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.55204 > 142.251.152.119.443: Flags [F.], cksum 0xb93c (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029763285 ecr 2898275441], length 0
+2026-11-29 15:47:47.828116 wan   In  IP (tos 0x80, ttl 120, id 13997, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.55204: Flags [.], cksum 0x7acb (correct), seq 1, ack 278, win 1050, options [nop,nop,TS val 2898290376 ecr 2029763285], length 0
+2026-11-29 15:47:48.813105 wan   Out IP (tos 0x0, ttl 64, id 7770, offset 0, flags [DF], proto TCP (6), length 60)
+    192.168.1.37.54170 > 142.251.152.119.443: Flags [S], cksum 0xefd7 (correct), seq 4070534960, win 0, options [mss 1460,sackOK,TS val 2029764295 ecr 0,nop,wscale 6], length 0
+2026-11-29 15:47:48.836344 wan   In  IP (tos 0x80, ttl 120, id 0, offset 0, flags [DF], proto TCP (6), length 60)
+    142.251.152.119.443 > 192.168.1.37.54170: Flags [S.], cksum 0x3e9c (correct), seq 2807272679, ack 4070534961, win 65535, options [mss 1412,sackOK,TS val 2968175666 ecr 2029764295,nop,wscale 8], length 0
+2026-11-29 15:47:48.837914 wan   Out IP (tos 0x0, ttl 64, id 7771, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.54170 > 142.251.152.119.443: Flags [.], cksum 0x6d21 (correct), seq 1, ack 1, win 0, options [nop,nop,TS val 2029764319 ecr 2968175666], length 0
+2026-11-29 15:47:48.883787 wan   Out IP (tos 0x0, ttl 64, id 7772, offset 0, flags [DF], proto TCP (6), length 732)
+    192.168.1.37.54170 > 142.251.152.119.443: Flags [P.], cksum 0xb644 (correct), seq 4294964297:4294964977, ack 1, win 0, options [nop,nop,TS val 2029764361 ecr 2968175666], length 680
+2026-11-29 15:47:48.883830 wan   Out IP (tos 0x0, ttl 64, id 7772, offset 0, flags [DF], proto TCP (6), length 732)
+    192.168.1.37.54170 > 142.251.152.119.443: Flags [P.], cksum 0xb644 (correct), seq 4294964297:4294964977, ack 1, win 0, options [nop,nop,TS val 2029764361 ecr 2968175666], length 680
+2026-11-29 15:47:48.884585 wan   Out IP (tos 0x0, ttl 64, id 7773, offset 0, flags [DF], proto TCP (6), length 194)
+    192.168.1.37.54170 > 142.251.152.119.443: Flags [P.], cksum 0xcfe4 (correct), seq 135:277, ack 1, win 0, options [nop,nop,TS val 2029764361 ecr 2968175666], length 142
+2026-11-29 15:47:48.884923 wan   Out IP (tos 0x0, ttl 64, id 7774, offset 0, flags [DF], proto TCP (6), length 63)
+    192.168.1.37.54170 > 142.251.152.119.443: Flags [P.], cksum 0x9645 (correct), seq 124:135, ack 1, win 0, options [nop,nop,TS val 2029764361 ecr 2968175666], length 11
+2026-11-29 15:47:48.885213 wan   Out IP (tos 0x0, ttl 64, id 7775, offset 0, flags [DF], proto TCP (6), length 175)
+    192.168.1.37.54170 > 142.251.152.119.443: Flags [P.], cksum 0x64f4 (correct), seq 1:124, ack 1, win 0, options [nop,nop,TS val 2029764361 ecr 2968175666], length 123
+2026-11-29 15:47:48.907721 wan   In  IP (tos 0x80, ttl 120, id 50717, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.54170: Flags [.], cksum 0x83cd (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 2968175738 ecr 2029764319,nop,nop,sack 1 {4294964297:4294964977}], length 0
+2026-11-29 15:47:48.908557 wan   In  IP (tos 0x80, ttl 121, id 50718, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.54170: Flags [.], cksum 0x83cd (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 2968175738 ecr 2029764319,nop,nop,sack 1 {4294964297:4294964977}], length 0
+2026-11-29 15:47:48.908557 wan   In  IP (tos 0x80, ttl 121, id 50719, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.54170: Flags [.], cksum 0x6d6b (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 2968175738 ecr 2029764319,nop,nop,sack 1 {135:277}], length 0
+2026-11-29 15:47:48.908557 wan   In  IP (tos 0x80, ttl 121, id 50720, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.54170: Flags [.], cksum 0x6d76 (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 2968175738 ecr 2029764319,nop,nop,sack 1 {124:277}], length 0
+2026-11-29 15:47:48.908670 wan   In  IP (tos 0x80, ttl 121, id 50721, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.54170: Flags [.], cksum 0x6782 (correct), seq 1, ack 277, win 1049, options [nop,nop,TS val 2968175738 ecr 2029764361], length 0
+2026-11-29 15:47:49.150063 wan   In  IP (tos 0x80, ttl 121, id 50722, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.54170: Flags [.], cksum 0x6690 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2968175980 ecr 2029764361], length 0
+2026-11-29 15:47:49.151202 wan   Out IP (tos 0x0, ttl 64, id 7773, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.54170 > 142.251.152.119.443: Flags [.], cksum 0x6a8b (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029764633 ecr 2968175738], length 0
+2026-11-29 15:47:49.630210 wan   In  IP (tos 0x80, ttl 121, id 50723, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.54170: Flags [.], cksum 0x63a0 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2968176460 ecr 2029764633], length 0
+2026-11-29 15:47:50.542115 wan   In  IP (tos 0x80, ttl 121, id 50724, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.54170: Flags [.], cksum 0x6010 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2968177372 ecr 2029764633], length 0
+2026-11-29 15:47:50.543139 wan   Out IP (tos 0x0, ttl 64, id 7774, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.54170 > 142.251.152.119.443: Flags [.], cksum 0x651b (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029766025 ecr 2968175738], length 0
+2026-11-29 15:47:52.398611 wan   In  IP (tos 0x80, ttl 121, id 50725, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.54170: Flags [.], cksum 0x5360 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2968179228 ecr 2029766025], length 0
+2026-11-29 15:47:52.399642 wan   Out IP (tos 0x0, ttl 64, id 7775, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.54170 > 142.251.152.119.443: Flags [.], cksum 0x5ddb (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029767881 ecr 2968175738], length 0
+2026-11-29 15:47:56.046513 wan   In  IP (tos 0x80, ttl 121, id 50726, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.54170: Flags [.], cksum 0x3de0 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2968182876 ecr 2029767881], length 0
+2026-11-29 15:47:56.047148 wan   Out IP (tos 0x0, ttl 64, id 7776, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.54170 > 142.251.152.119.443: Flags [.], cksum 0x4f9b (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029771529 ecr 2968175738], length 0
+2026-11-29 15:48:02.784811 wan   In  IP (tos 0x80, ttl 120, id 13998, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.55204: Flags [.], cksum 0x405f (correct), seq 0, ack 278, win 1050, options [nop,nop,TS val 2898305333 ecr 2029763285], length 0
+2026-11-29 15:48:02.785499 wan   Out IP (tos 0x0, ttl 64, id 0, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.55204 > 142.251.152.119.443: Flags [.], cksum 0x445f (correct), seq 278, ack 1, win 0, options [nop,nop,TS val 2029778267 ecr 2898290376], length 0
+2026-11-29 15:48:03.278809 wan   In  IP (tos 0x80, ttl 121, id 50727, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.54170: Flags [.], cksum 0x135f (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2968190109 ecr 2029771529], length 0
+2026-11-29 15:48:03.279588 wan   Out IP (tos 0x0, ttl 64, id 7777, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.54170 > 142.251.152.119.443: Flags [.], cksum 0x335b (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029778761 ecr 2968175738], length 0
+2026-11-29 15:48:03.820646 wan   Out IP (tos 0x0, ttl 64, id 7778, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.54170 > 142.251.152.119.443: Flags [F.], cksum 0x313d (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029779302 ecr 2968175738], length 0
+2026-11-29 15:48:03.843822 wan   In  IP (tos 0x80, ttl 121, id 50728, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.54170: Flags [.], cksum 0xf2ca (correct), seq 1, ack 278, win 1050, options [nop,nop,TS val 2968190674 ecr 2029779302], length 0
+2026-11-29 15:48:04.829912 wan   Out IP (tos 0x0, ttl 64, id 59098, offset 0, flags [DF], proto TCP (6), length 60)
+    192.168.1.37.53812 > 142.251.152.119.443: Flags [S], cksum 0x281a (correct), seq 91088630, win 0, options [mss 1460,sackOK,TS val 2029780311 ecr 0,nop,wscale 6], length 0
+2026-11-29 15:48:04.853048 wan   In  IP (tos 0x80, ttl 120, id 0, offset 0, flags [DF], proto TCP (6), length 60)
+    142.251.152.119.443 > 192.168.1.37.53812: Flags [S.], cksum 0x53ff (correct), seq 1787722653, ack 91088631, win 65535, options [mss 1412,sackOK,TS val 2333303544 ecr 2029780311,nop,wscale 8], length 0
+2026-11-29 15:48:04.854547 wan   Out IP (tos 0x0, ttl 64, id 59099, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.53812 > 142.251.152.119.443: Flags [.], cksum 0x8283 (correct), seq 1, ack 1, win 0, options [nop,nop,TS val 2029780336 ecr 2333303544], length 0
+2026-11-29 15:48:04.896402 wan   Out IP (tos 0x0, ttl 64, id 59100, offset 0, flags [DF], proto TCP (6), length 732)
+    192.168.1.37.53812 > 142.251.152.119.443: Flags [P.], cksum 0xcbaa (correct), seq 4294964297:4294964977, ack 1, win 0, options [nop,nop,TS val 2029780374 ecr 2333303544], length 680
+2026-11-29 15:48:04.896447 wan   Out IP (tos 0x0, ttl 64, id 59100, offset 0, flags [DF], proto TCP (6), length 732)
+    192.168.1.37.53812 > 142.251.152.119.443: Flags [P.], cksum 0xcbaa (correct), seq 4294964297:4294964977, ack 1, win 0, options [nop,nop,TS val 2029780374 ecr 2333303544], length 680
+2026-11-29 15:48:04.897102 wan   Out IP (tos 0x0, ttl 64, id 59101, offset 0, flags [DF], proto TCP (6), length 194)
+    192.168.1.37.53812 > 142.251.152.119.443: Flags [P.], cksum 0x3c51 (correct), seq 135:277, ack 1, win 0, options [nop,nop,TS val 2029780374 ecr 2333303544], length 142
+2026-11-29 15:48:04.897652 wan   Out IP (tos 0x0, ttl 64, id 59102, offset 0, flags [DF], proto TCP (6), length 63)
+    192.168.1.37.53812 > 142.251.152.119.443: Flags [P.], cksum 0xabab (correct), seq 124:135, ack 1, win 0, options [nop,nop,TS val 2029780374 ecr 2333303544], length 11
+2026-11-29 15:48:04.898227 wan   Out IP (tos 0x0, ttl 64, id 59103, offset 0, flags [DF], proto TCP (6), length 175)
+    192.168.1.37.53812 > 142.251.152.119.443: Flags [P.], cksum 0x6c81 (correct), seq 1:124, ack 1, win 0, options [nop,nop,TS val 2029780374 ecr 2333303544], length 123
+2026-11-29 15:48:04.920688 wan   In  IP (tos 0x80, ttl 121, id 55154, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.53812: Flags [.], cksum 0x840c (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 2333303612 ecr 2029780336,nop,nop,sack 1 {4294964297:4294964977}], length 0
+2026-11-29 15:48:04.920688 wan   In  IP (tos 0x80, ttl 120, id 55153, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.53812: Flags [.], cksum 0x840c (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 2333303612 ecr 2029780336,nop,nop,sack 1 {4294964297:4294964977}], length 0
+2026-11-29 15:48:04.920795 wan   In  IP (tos 0x80, ttl 121, id 55155, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.53812: Flags [.], cksum 0x6daa (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 2333303612 ecr 2029780336,nop,nop,sack 1 {135:277}], length 0
+2026-11-29 15:48:04.920795 wan   In  IP (tos 0x80, ttl 121, id 55156, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.53812: Flags [.], cksum 0x6db5 (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 2333303612 ecr 2029780336,nop,nop,sack 1 {124:277}], length 0
+2026-11-29 15:48:04.921032 wan   In  IP (tos 0x80, ttl 121, id 55157, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.53812: Flags [.], cksum 0x7cec (correct), seq 1, ack 277, win 1049, options [nop,nop,TS val 2333303612 ecr 2029780374], length 0
+2026-11-29 15:48:05.163767 wan   In  IP (tos 0x80, ttl 121, id 55158, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.53812: Flags [.], cksum 0x7bf9 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2333303855 ecr 2029780374], length 0
+2026-11-29 15:48:05.165335 wan   Out IP (tos 0x0, ttl 64, id 59101, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.53812 > 142.251.152.119.443: Flags [.], cksum 0x7ff4 (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029780647 ecr 2333303612], length 0
+2026-11-29 15:48:05.643899 wan   In  IP (tos 0x80, ttl 121, id 55159, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.53812: Flags [.], cksum 0x7908 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2333304335 ecr 2029780647], length 0
+2026-11-29 15:48:06.563998 wan   In  IP (tos 0x80, ttl 121, id 55160, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.53812: Flags [.], cksum 0x7570 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2333305255 ecr 2029780647], length 0
+2026-11-29 15:48:06.565816 wan   Out IP (tos 0x0, ttl 64, id 59102, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.53812 > 142.251.152.119.443: Flags [.], cksum 0x7a7c (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029782047 ecr 2333303612], length 0
+2026-11-29 15:48:08.419709 wan   In  IP (tos 0x80, ttl 121, id 55161, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.53812: Flags [.], cksum 0x68b8 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2333307111 ecr 2029782047], length 0
+2026-11-29 15:48:08.421441 wan   Out IP (tos 0x0, ttl 64, id 59103, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.53812 > 142.251.152.119.443: Flags [.], cksum 0x733c (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029783903 ecr 2333303612], length 0
+2026-11-29 15:48:12.068266 wan   In  IP (tos 0x80, ttl 121, id 55162, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.53812: Flags [.], cksum 0x5338 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2333310759 ecr 2029783903], length 0
+2026-11-29 15:48:12.068869 wan   Out IP (tos 0x0, ttl 64, id 59104, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.53812 > 142.251.152.119.443: Flags [.], cksum 0x64fc (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029787551 ecr 2333303612], length 0
+2026-11-29 15:48:18.639156 wan   In  IP (tos 0x80, ttl 121, id 50729, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.54170: Flags [.], cksum 0xb901 (correct), seq 0, ack 278, win 1050, options [nop,nop,TS val 2968205468 ecr 2029779302], length 0
+2026-11-29 15:48:18.639782 wan   Out IP (tos 0x0, ttl 64, id 0, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.54170 > 142.251.152.119.443: Flags [.], cksum 0xbd01 (correct), seq 278, ack 1, win 0, options [nop,nop,TS val 2029794121 ecr 2968190674], length 0
+2026-11-29 15:48:19.748229 wan   In  IP (tos 0x80, ttl 121, id 55163, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.53812: Flags [.], cksum 0x26f8 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2333318439 ecr 2029787551], length 0
+2026-11-29 15:48:19.748827 wan   Out IP (tos 0x0, ttl 64, id 59105, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.53812 > 142.251.152.119.443: Flags [.], cksum 0x46fc (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029795231 ecr 2333303612], length 0
+2026-11-29 15:48:19.837562 wan   Out IP (tos 0x0, ttl 64, id 59106, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.53812 > 142.251.152.119.443: Flags [F.], cksum 0x46a3 (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029795319 ecr 2333303612], length 0
+2026-11-29 15:48:19.861472 wan   In  IP (tos 0x80, ttl 121, id 55164, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.53812: Flags [.], cksum 0x082d (correct), seq 1, ack 278, win 1050, options [nop,nop,TS val 2333318552 ecr 2029795319], length 0
+2026-11-29 15:48:20.847096 wan   Out IP (tos 0x0, ttl 64, id 63584, offset 0, flags [DF], proto TCP (6), length 60)
+    192.168.1.37.46040 > 142.251.152.119.443: Flags [S], cksum 0xb94d (correct), seq 2194061363, win 0, options [mss 1460,sackOK,TS val 2029796329 ecr 0,nop,wscale 6], length 0
+2026-11-29 15:48:20.872528 wan   In  IP (tos 0x80, ttl 120, id 0, offset 0, flags [DF], proto TCP (6), length 60)
+    142.251.152.119.443 > 192.168.1.37.46040: Flags [S.], cksum 0xe3f2 (correct), seq 3908465120, ack 2194061364, win 65535, options [mss 1412,sackOK,TS val 2178808002 ecr 2029796329,nop,wscale 8], length 0
+2026-11-29 15:48:20.873929 wan   Out IP (tos 0x0, ttl 64, id 63585, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.46040 > 142.251.152.119.443: Flags [.], cksum 0x1275 (correct), seq 1, ack 1, win 0, options [nop,nop,TS val 2029796356 ecr 2178808002], length 0
+2026-11-29 15:48:20.914599 wan   Out IP (tos 0x0, ttl 64, id 63586, offset 0, flags [DF], proto TCP (6), length 732)
+    192.168.1.37.46040 > 142.251.152.119.443: Flags [P.], cksum 0x5b9d (correct), seq 4294964297:4294964977, ack 1, win 0, options [nop,nop,TS val 2029796393 ecr 2178808002], length 680
+2026-11-29 15:48:20.914642 wan   Out IP (tos 0x0, ttl 64, id 63586, offset 0, flags [DF], proto TCP (6), length 732)
+    192.168.1.37.46040 > 142.251.152.119.443: Flags [P.], cksum 0x5b9d (correct), seq 4294964297:4294964977, ack 1, win 0, options [nop,nop,TS val 2029796393 ecr 2178808002], length 680
+2026-11-29 15:48:20.915131 wan   Out IP (tos 0x0, ttl 64, id 63587, offset 0, flags [DF], proto TCP (6), length 194)
+    192.168.1.37.46040 > 142.251.152.119.443: Flags [P.], cksum 0xbf8e (correct), seq 135:277, ack 1, win 0, options [nop,nop,TS val 2029796393 ecr 2178808002], length 142
+2026-11-29 15:48:20.915436 wan   Out IP (tos 0x0, ttl 64, id 63588, offset 0, flags [DF], proto TCP (6), length 63)
+    192.168.1.37.46040 > 142.251.152.119.443: Flags [P.], cksum 0x3b9e (correct), seq 124:135, ack 1, win 0, options [nop,nop,TS val 2029796393 ecr 2178808002], length 11
+2026-11-29 15:48:20.915674 wan   Out IP (tos 0x0, ttl 64, id 63589, offset 0, flags [DF], proto TCP (6), length 175)
+    192.168.1.37.46040 > 142.251.152.119.443: Flags [P.], cksum 0x4fdb (correct), seq 1:124, ack 1, win 0, options [nop,nop,TS val 2029796393 ecr 2178808002], length 123
+2026-11-29 15:48:20.940334 wan   In  IP (tos 0x80, ttl 120, id 63686, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.46040: Flags [.], cksum 0x76d1 (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 2178808070 ecr 2029796356,nop,nop,sack 1 {4294964297:4294964977}], length 0
+2026-11-29 15:48:20.940334 wan   In  IP (tos 0x80, ttl 120, id 63687, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.46040: Flags [.], cksum 0x76d1 (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 2178808070 ecr 2029796356,nop,nop,sack 1 {4294964297:4294964977}], length 0
+2026-11-29 15:48:20.940441 wan   In  IP (tos 0x80, ttl 120, id 63688, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.46040: Flags [.], cksum 0x606f (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 2178808070 ecr 2029796356,nop,nop,sack 1 {135:277}], length 0
+2026-11-29 15:48:20.940441 wan   In  IP (tos 0x80, ttl 120, id 63689, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.46040: Flags [.], cksum 0x6079 (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 2178808071 ecr 2029796356,nop,nop,sack 1 {124:277}], length 0
+2026-11-29 15:48:20.940759 wan   In  IP (tos 0x80, ttl 120, id 63690, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.46040: Flags [.], cksum 0x0cde (correct), seq 1, ack 277, win 1049, options [nop,nop,TS val 2178808071 ecr 2029796393], length 0
+2026-11-29 15:48:21.176916 wan   In  IP (tos 0x80, ttl 120, id 63691, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.46040: Flags [.], cksum 0x0bf2 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2178808307 ecr 2029796393], length 0
+2026-11-29 15:48:21.177901 wan   Out IP (tos 0x0, ttl 64, id 63587, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.46040 > 142.251.152.119.443: Flags [.], cksum 0x0fec (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029796660 ecr 2178808071], length 0
+2026-11-29 15:48:21.656933 wan   In  IP (tos 0x80, ttl 120, id 63692, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.46040: Flags [.], cksum 0x0907 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2178808787 ecr 2029796660], length 0
+2026-11-29 15:48:22.616892 wan   In  IP (tos 0x80, ttl 120, id 63693, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.46040: Flags [.], cksum 0x0547 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2178809747 ecr 2029796660], length 0
+2026-11-29 15:48:22.617879 wan   Out IP (tos 0x0, ttl 64, id 63588, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.46040 > 142.251.152.119.443: Flags [.], cksum 0x0a4c (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029798100 ecr 2178808071], length 0
+2026-11-29 15:48:24.472851 wan   In  IP (tos 0x80, ttl 120, id 63694, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.46040: Flags [.], cksum 0xf866 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2178811603 ecr 2029798100], length 0
+2026-11-29 15:48:24.473808 wan   Out IP (tos 0x0, ttl 64, id 63589, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.46040 > 142.251.152.119.443: Flags [.], cksum 0x030c (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029799956 ecr 2178808071], length 0
+2026-11-29 15:48:28.120989 wan   In  IP (tos 0x80, ttl 120, id 63695, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.46040: Flags [.], cksum 0xe2e6 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2178815251 ecr 2029799956], length 0
+2026-11-29 15:48:28.121590 wan   Out IP (tos 0x0, ttl 64, id 63590, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.46040 > 142.251.152.119.443: Flags [.], cksum 0xf4cc (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029803603 ecr 2178808071], length 0
+2026-11-29 15:48:31.968719 wan   In  IP (tos 0x80, ttl 120, id 13999, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.55204: Flags [.], cksum 0x93d8 (correct), seq 0, ack 278, win 1050, options [nop,nop,TS val 2898334517 ecr 2029778267], length 0
+2026-11-29 15:48:31.969304 wan   Out IP (tos 0x80, ttl 64, id 0, offset 0, flags [DF], proto TCP (6), length 40)
+    192.168.1.37.55204 > 142.251.152.119.443: Flags [R], cksum 0xad0c (correct), seq 3782500031, win 0, length 0
+2026-11-29 15:48:34.596083 wan   In  IP (tos 0x80, ttl 121, id 55165, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.53812: Flags [.], cksum 0xce9e (correct), seq 0, ack 278, win 1050, options [nop,nop,TS val 2333333287 ecr 2029795319], length 0
+2026-11-29 15:48:34.596737 wan   Out IP (tos 0x0, ttl 64, id 0, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.53812 > 142.251.152.119.443: Flags [.], cksum 0xd29f (correct), seq 278, ack 1, win 0, options [nop,nop,TS val 2029810078 ecr 2333318552], length 0
+2026-11-29 15:48:35.609190 wan   In  IP (tos 0x80, ttl 120, id 63696, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.46040: Flags [.], cksum 0xb767 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 2178822739 ecr 2029803603], length 0
+2026-11-29 15:48:35.609816 wan   Out IP (tos 0x0, ttl 64, id 63591, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.46040 > 142.251.152.119.443: Flags [.], cksum 0xd78b (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029811092 ecr 2178808071], length 0
+2026-11-29 15:48:35.854344 wan   Out IP (tos 0x0, ttl 64, id 63592, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.46040 > 142.251.152.119.443: Flags [F.], cksum 0xd696 (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029811336 ecr 2178808071], length 0
+2026-11-29 15:48:35.878855 wan   In  IP (tos 0x80, ttl 120, id 63697, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.46040: Flags [.], cksum 0x9822 (correct), seq 1, ack 278, win 1050, options [nop,nop,TS val 2178823009 ecr 2029811336], length 0
+2026-11-29 15:48:36.863870 wan   Out IP (tos 0x0, ttl 64, id 19853, offset 0, flags [DF], proto TCP (6), length 60)
+    192.168.1.37.49822 > 142.251.152.119.443: Flags [S], cksum 0xc2bd (correct), seq 1824356214, win 0, options [mss 1460,sackOK,TS val 2029812345 ecr 0,nop,wscale 6], length 0
+2026-11-29 15:48:36.887042 wan   In  IP (tos 0x80, ttl 121, id 0, offset 0, flags [DF], proto TCP (6), length 60)
+    142.251.152.119.443 > 192.168.1.37.49822: Flags [S.], cksum 0xcfce (correct), seq 2798246151, ack 1824356215, win 65535, options [mss 1412,sackOK,TS val 1645744418 ecr 2029812345,nop,wscale 8], length 0
+2026-11-29 15:48:36.888294 wan   Out IP (tos 0x0, ttl 64, id 19854, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.49822 > 142.251.152.119.443: Flags [.], cksum 0xfe52 (correct), seq 1, ack 1, win 0, options [nop,nop,TS val 2029812370 ecr 1645744418], length 0
+2026-11-29 15:48:36.928610 wan   Out IP (tos 0x0, ttl 64, id 19855, offset 0, flags [DF], proto TCP (6), length 732)
+    192.168.1.37.49822 > 142.251.152.119.443: Flags [P.], cksum 0x477b (correct), seq 4294964297:4294964977, ack 1, win 0, options [nop,nop,TS val 2029812407 ecr 1645744418], length 680
+2026-11-29 15:48:36.928654 wan   Out IP (tos 0x0, ttl 64, id 19855, offset 0, flags [DF], proto TCP (6), length 732)
+    192.168.1.37.49822 > 142.251.152.119.443: Flags [P.], cksum 0x477b (correct), seq 4294964297:4294964977, ack 1, win 0, options [nop,nop,TS val 2029812407 ecr 1645744418], length 680
+2026-11-29 15:48:36.929372 wan   Out IP (tos 0x0, ttl 64, id 19856, offset 0, flags [DF], proto TCP (6), length 194)
+    192.168.1.37.49822 > 142.251.152.119.443: Flags [P.], cksum 0x51e4 (correct), seq 135:277, ack 1, win 0, options [nop,nop,TS val 2029812407 ecr 1645744418], length 142
+2026-11-29 15:48:36.929709 wan   Out IP (tos 0x0, ttl 64, id 19857, offset 0, flags [DF], proto TCP (6), length 63)
+    192.168.1.37.49822 > 142.251.152.119.443: Flags [P.], cksum 0x277c (correct), seq 124:135, ack 1, win 0, options [nop,nop,TS val 2029812407 ecr 1645744418], length 11
+2026-11-29 15:48:36.929941 wan   Out IP (tos 0x0, ttl 64, id 19858, offset 0, flags [DF], proto TCP (6), length 175)
+    192.168.1.37.49822 > 142.251.152.119.443: Flags [P.], cksum 0xf03d (correct), seq 1:124, ack 1, win 0, options [nop,nop,TS val 2029812407 ecr 1645744418], length 123
+2026-11-29 15:48:36.952859 wan   In  IP (tos 0x80, ttl 121, id 8157, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.49822: Flags [.], cksum 0x103e (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 1645744484 ecr 2029812370,nop,nop,sack 1 {4294964297:4294964977}], length 0
+2026-11-29 15:48:36.953028 wan   In  IP (tos 0x80, ttl 121, id 8158, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.49822: Flags [.], cksum 0x103e (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 1645744484 ecr 2029812370,nop,nop,sack 1 {4294964297:4294964977}], length 0
+2026-11-29 15:48:36.953028 wan   In  IP (tos 0x80, ttl 121, id 8159, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.49822: Flags [.], cksum 0xf9db (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 1645744484 ecr 2029812370,nop,nop,sack 1 {135:277}], length 0
+2026-11-29 15:48:36.953102 wan   In  IP (tos 0x80, ttl 121, id 8160, offset 0, flags [none], proto TCP (6), length 64)
+    142.251.152.119.443 > 192.168.1.37.49822: Flags [.], cksum 0xf9e6 (correct), seq 1, ack 1, win 1050, options [nop,nop,TS val 1645744484 ecr 2029812370,nop,nop,sack 1 {124:277}], length 0
+2026-11-29 15:48:36.953202 wan   In  IP (tos 0x80, ttl 121, id 8161, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.49822: Flags [.], cksum 0xf8be (correct), seq 1, ack 277, win 1049, options [nop,nop,TS val 1645744484 ecr 2029812407], length 0
+2026-11-29 15:48:37.190664 wan   In  IP (tos 0x80, ttl 121, id 8162, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.49822: Flags [.], cksum 0xf7d0 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 1645744722 ecr 2029812407], length 0
+2026-11-29 15:48:37.191656 wan   Out IP (tos 0x0, ttl 64, id 19856, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.49822 > 142.251.152.119.443: Flags [.], cksum 0xfbcd (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029812673 ecr 1645744484], length 0
+2026-11-29 15:48:37.662983 wan   In  IP (tos 0x80, ttl 121, id 8163, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.49822: Flags [.], cksum 0xf4ee (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 1645745194 ecr 2029812673], length 0
+2026-11-29 15:48:38.623231 wan   In  IP (tos 0x80, ttl 121, id 8164, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.49822: Flags [.], cksum 0xf12e (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 1645746154 ecr 2029812673], length 0
+2026-11-29 15:48:38.624221 wan   Out IP (tos 0x0, ttl 64, id 19857, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.49822 > 142.251.152.119.443: Flags [.], cksum 0xf634 (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029814106 ecr 1645744484], length 0
+2026-11-29 15:48:40.479046 wan   In  IP (tos 0x80, ttl 121, id 8165, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.49822: Flags [.], cksum 0xe455 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 1645748010 ecr 2029814106], length 0
+2026-11-29 15:48:40.480040 wan   Out IP (tos 0x0, ttl 64, id 19858, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.49822 > 142.251.152.119.443: Flags [.], cksum 0xeef4 (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029815962 ecr 1645744484], length 0
+2026-11-29 15:48:44.127036 wan   In  IP (tos 0x80, ttl 121, id 8166, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.49822: Flags [.], cksum 0xced5 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 1645751658 ecr 2029815962], length 0
+2026-11-29 15:48:44.127652 wan   Out IP (tos 0x0, ttl 64, id 19859, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.49822 > 142.251.152.119.443: Flags [.], cksum 0xe0b5 (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029819609 ecr 1645744484], length 0
+2026-11-29 15:48:47.823145 wan   In  IP (tos 0x80, ttl 121, id 50730, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.54170: Flags [.], cksum 0x0d1e (correct), seq 0, ack 278, win 1050, options [nop,nop,TS val 2968234652 ecr 2029794121], length 0
+2026-11-29 15:48:47.823752 wan   Out IP (tos 0x80, ttl 64, id 0, offset 0, flags [DF], proto TCP (6), length 40)
+    192.168.1.37.54170 > 142.251.152.119.443: Flags [R], cksum 0x8e64 (correct), seq 4070535238, win 0, length 0
+2026-11-29 15:48:50.457488 wan   In  IP (tos 0x80, ttl 120, id 63698, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.46040: Flags [.], cksum 0x5f31 (correct), seq 0, ack 278, win 1050, options [nop,nop,TS val 2178837587 ecr 2029811336], length 0
+2026-11-29 15:48:50.458126 wan   Out IP (tos 0x0, ttl 64, id 0, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.46040 > 142.251.152.119.443: Flags [.], cksum 0x6330 (correct), seq 278, ack 1, win 0, options [nop,nop,TS val 2029825940 ecr 2178823009], length 0
+2026-11-29 15:48:51.615377 wan   In  IP (tos 0x80, ttl 121, id 8167, offset 0, flags [none], proto TCP (6), length 52)
+    142.251.152.119.443 > 192.168.1.37.49822: Flags [.], cksum 0xa356 (correct), seq 0, ack 277, win 1050, options [nop,nop,TS val 1645759146 ecr 2029819609], length 0
+2026-11-29 15:48:51.615986 wan   Out IP (tos 0x0, ttl 64, id 19860, offset 0, flags [DF], proto TCP (6), length 52)
+    192.168.1.37.49822 > 142.251.152.119.443: Flags [.], cksum 0xc374 (correct), seq 277, ack 1, win 0, options [nop,nop,TS val 2029827098 ecr 1645744484], length 0

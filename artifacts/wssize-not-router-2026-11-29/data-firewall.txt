@@ -1,0 +1,2 @@
+		meta mark & 0x04000000 == 0x04000000 meta mark & 0x40000000 == 0x00000000 meta nfproto ipv4 tcp dport 443 ct original packets > 20 counter packets 0 bytes 0 meta mark set meta mark | 0x20000000 ct mark set ct mark | 0x40000000 queue flags bypass to 300
+		meta mark & 0x04000000 == 0x04000000 meta mark & 0x40000000 == 0x00000000 meta nfproto ipv4 tcp sport 443 ct reply packets > 10 counter packets 0 bytes 0 ct mark set ct mark | 0x40000000 queue flags bypass to 300

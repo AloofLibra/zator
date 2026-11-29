@@ -128,6 +128,10 @@ zapret_custom_firewall 1
 [ "$(printf '%s\n' "$MOCK_RULES" | grep -c '^Z2R_WS_OUT|')" = 0 ]
 [ "$(printf '%s\n' "$MOCK_RULES" | grep -c '^Z2R_WS_IN|')" = 0 ]
 assert_rule Z2R_WS_MARK '-m set --match-set z2r_googlevideo4 dst -p tcp --dport 443 -m mark ! --mark 0x40000000/0x40000000 -j MARK --set-xmark 0x04000000/0x04000000'
+Z2R_WSSIZE_RAMP_MODE=wssize_not
+zapret_custom_firewall 1
+[ "$(printf '%s\n' "$MOCK_RULES" | grep -c '^Z2R_WS_OUT|')" = 1 ]
+[ "$(printf '%s\n' "$MOCK_RULES" | grep -c '^Z2R_WS_IN|')" = 1 ]
 Z2R_WSSIZE_RAMP_ENABLE=0
 zapret_custom_firewall 1
 assert_chains_removed

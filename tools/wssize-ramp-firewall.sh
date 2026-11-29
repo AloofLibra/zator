@@ -166,22 +166,37 @@ z2r_wssize_nft_late_install() {
 	fi
 }
 
+z2r_wssize_nft_late_cleanup() {
+	local table="${ZAPRET_NFT_TABLE:-zapret2}" chain handle handles
+	for chain in "$(get_postchain)" "$(get_prechain)"; do
+		[ "$chain" != postnat ] || chain=postnat_hook
+		[ "$chain" != prenat ] || chain=prenat_hook
+		handles="$(nft -a list chain inet "$table" "$chain" 2>/dev/null | awk -v ramp="$Z2R_WSSIZE_MARK" -v desync="${DESYNC_MARK:-0}" '
+			index($0, "meta mark & " ramp " == " ramp) && index($0, "meta mark & " desync " == 0") &&
+			/ct (original|reply) packets/ && /queue num/ { print $NF }')" || return 1
+		for handle in $handles; do
+			case "$handle" in ''|*[!0-9]*) continue ;; esac
+			nft delete rule inet "$table" "$chain" handle "$handle" || return 1
+		done
+	done
+}
+
 zapret_custom_firewall_nft() {
 	z2r_wssize_collector_sync 1
 	[ "$FWTYPE" = nftables ] || return 0
-	[ "$NFQWS2_ENABLE" = 1 ] && [ "$Z2R_WSSIZE_RAMP_ENABLE" = 1 ] || return 0
+	if [ "$NFQWS2_ENABLE" != 1 ] || [ "$Z2R_WSSIZE_RAMP_ENABLE" != 1 ]; then z2r_wssize_nft_late_cleanup; return $?; fi
 	z2r_wssize_nft_set_ensure || return 1
 	local ips
 	ips="$(z2r_wssize_ramp_ips)" || return 1
 	z2r_wssize_nft_set_merge_file "$ips" || return 1
 	z2r_wssize_mark_validate || return 1
 	z2r_wssize_nft_mark_install || return 1
-	[ "${Z2R_WSSIZE_RAMP_MODE:-full}" = full ] || return 0
+	case "${Z2R_WSSIZE_RAMP_MODE:-full}" in full|wssize_not) ;; *) z2r_wssize_nft_late_cleanup; return $? ;; esac
 	z2r_wssize_nft_late_install
 }
 
 # Keep the shared set intact: dnsmasq populates it independently of zapret2.
-zapret_custom_firewall_nft_flush() { return 0; }
+zapret_custom_firewall_nft_flush() { z2r_wssize_nft_late_cleanup; }
 
 z2r_wssize_iptables_remove_jump() {
 	local chain="$1" target="$2"
@@ -260,7 +275,7 @@ zapret_custom_firewall() {
 	ips="$(z2r_wssize_ramp_ips)" || return 1
 	z2r_wssize_ipset_merge_file "$ips" || return 1
 	z2r_wssize_iptables_mark_install || return 1
-	if [ "${Z2R_WSSIZE_RAMP_MODE:-full}" != full ]; then z2r_wssize_iptables_late_cleanup; return $?; fi
+	case "${Z2R_WSSIZE_RAMP_MODE:-full}" in full|wssize_not) ;; *) z2r_wssize_iptables_late_cleanup; return $? ;; esac
 	out="${NFQWS2_TCP_PKT_OUT:-20}"; in="${NFQWS2_TCP_PKT_IN:-10}"
 	qnum="${QNUM:-}"; mark="${DESYNC_MARK:-}"
 	case "$out:$in:$qnum:$mark" in *[!0-9A-Fa-fx:]*|:*|*::*|*:) echo "wssize_ramp: invalid iptables queue/mark/packet limits" >&2; return 1 ;; esac

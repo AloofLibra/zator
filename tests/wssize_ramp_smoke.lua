@@ -90,3 +90,57 @@ local no_track = {dis={tcp={th_flags=TH_ACK,th_ack=1002,th_win=100,options={}}},
 wssize_ramp({}, no_track)
 assert(calls == 2 and no_track.dis.tcp.th_win == 100)
 print("wssize_ramp smoke ok")
+
+local function flow(probe)
+  local state = {}
+  local function pkt(outgoing, flags, seq, ack, win, payload, options)
+    return {outgoing=outgoing, arg={mode="wssize_not",probe=probe}, track={lua_state=state},
+      dis={tcp={th_flags=flags,th_seq=seq,th_ack=ack,th_win=win,options=options or {}},payload=payload or ""}}
+  end
+  return state, pkt
+end
+
+local not_state, not_pkt = flow("data")
+local lazy_state = {track={},outgoing=true,arg={mode="wssize_not",probe="data"},
+  dis={tcp={th_flags=TH_SYN,th_seq=77,th_win=40000,options={}}}}
+assert(wssize_ramp({}, lazy_state) == VERDICT_MODIFY and lazy_state.dis.tcp.th_win == 0)
+assert(lazy_state.track.lua_state.wssize_ramp_zero_probe.client_seq == 77)
+local not_syn = not_pkt(true, TH_SYN, 1000, 0, 64000, "", {{kind=TCP_KIND_SCALE,data="\7"}})
+assert(wssize_ramp({}, not_syn) == VERDICT_MODIFY and not_syn.dis.tcp.th_win == 0)
+assert(not_syn.dis.tcp.options[1].data == "\7" and not_state.wssize_ramp_zero_probe.client_scale == 7)
+local not_retrans = not_pkt(true, TH_SYN, 1000, 0, 64000, "", {{kind=TCP_KIND_SCALE,data="\7"}})
+assert(wssize_ramp({}, not_retrans) == VERDICT_MODIFY and not_retrans.dis.tcp.th_win == 0)
+local not_synack = not_pkt(false, TH_SYN + TH_ACK, 5000, 1001, 32000, "", {{kind=TCP_KIND_SCALE,data="\6"}})
+wssize_ramp({}, not_synack)
+assert(not_state.wssize_ramp_zero_probe.scale_negotiated)
+local not_hello = not_pkt(true, TH_ACK, 1001, 5001, 64000, string.rep("x",20))
+assert(wssize_ramp({}, not_hello) == VERDICT_MODIFY and not_hello.dis.tcp.th_win == 0)
+local normal_ack = not_pkt(false, TH_ACK, 5001, 1021, 32000)
+wssize_ramp({}, normal_ack)
+assert(not_state.wssize_ramp_zero_probe.phase == "holding", "ordinary empty ACK must not open data mode")
+local new_probe = not_pkt(false, TH_ACK, 5001, 1021, 32000, "x")
+wssize_ramp({}, new_probe)
+assert(not_state.wssize_ramp_zero_probe.phase == "restore")
+local restored = not_pkt(true, TH_ACK, 1021, 5002, 60000)
+assert(wssize_ramp({}, restored) == nil and restored.dis.tcp.th_win == 60000)
+assert(not_state.wssize_ramp_zero_probe.phase == "opened" and lite_cutoffs == 2)
+
+local any_state, any_pkt = flow("any")
+wssize_ramp({}, any_pkt(true, TH_SYN, 2000, 0, 50000, "", {{kind=TCP_KIND_SCALE,data="\5"}}))
+wssize_ramp({}, any_pkt(false, TH_SYN + TH_ACK, 9000, 2001, 30000, "", {{kind=TCP_KIND_SCALE,data="\5"}}))
+wssize_ramp({}, any_pkt(true, TH_ACK, 2001, 9001, 50000, "hello"))
+local any_normal = any_pkt(false, TH_ACK, 9001, 2006, 30000)
+wssize_ramp({}, any_normal)
+assert(any_state.wssize_ramp_zero_probe.phase == "holding", "current-sequence empty ACK is not a probe")
+local any_probe = any_pkt(false, TH_ACK, 9000, 2006, 30000)
+wssize_ramp({}, any_probe)
+assert(any_state.wssize_ramp_zero_probe.phase == "restore", "old-sequence empty ACK should be candidate for any")
+local any_restored = any_pkt(true, TH_ACK, 2006, 9001, 51234)
+assert(wssize_ramp({}, any_restored) == nil and any_restored.dis.tcp.th_win == 51234)
+local established = {track={lua_state={}},outgoing=true,arg={mode="wssize_not",probe="any"},
+  dis={tcp={th_flags=TH_ACK,th_seq=9000,th_ack=100,th_win=32000,options={}}}}
+local calls_before_established = calls
+wssize_ramp({}, established)
+assert(established.dis.tcp.th_win == 32000 and not established.track.lua_state.wssize_ramp_zero_probe)
+assert(calls == calls_before_established + 1, "established flow without captured SYN should be cut off")
+print("wssize_ramp zero-probe smoke ok")

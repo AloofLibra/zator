@@ -16,10 +16,16 @@ supersweep_probe_config() {
         ramp_wsize=$(config_get_var "$cfg" Z2R_WSSIZE_RAMP_WSIZE 2>/dev/null) || return 1
         ramp_scale=$(config_get_var "$cfg" Z2R_WSSIZE_RAMP_SCALE 2>/dev/null) || return 1
         ramp_open=$(config_get_var "$cfg" Z2R_WSSIZE_RAMP_OPEN 2>/dev/null) || return 1
-        case "$ramp_mode" in full|lite) ;; *) return 1 ;; esac
+        case "$ramp_mode" in full|lite|wssize_not) ;; *) return 1 ;; esac
         case "$ramp_wsize:$ramp_scale:$ramp_open" in *[!0-9:]*|:*|*:) return 1 ;; esac
         [ "$ramp_wsize" -le 65535 ] && [ "$ramp_scale" -le 14 ] && [ "$ramp_open" -ge 1 ] || return 1
         ramp_args=":mode=$ramp_mode:wsize=$ramp_wsize:scale=$ramp_scale:open=$ramp_open"
+        if [ "$ramp_mode" = wssize_not ]; then
+            local ramp_probe
+            ramp_probe=$(config_get_var "$cfg" Z2R_WSSIZE_RAMP_PROBE 2>/dev/null || echo data)
+            case "$ramp_probe" in data|any) ;; *) return 1 ;; esac
+            ramp_args="$ramp_args:probe=$ramp_probe"
+        fi
     else
         ramp_enable=0
     fi
