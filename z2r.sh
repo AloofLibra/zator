@@ -1807,11 +1807,21 @@ wrt_fixes() {
 
 #Запрос на установку 3x-ui или аналогов
 get_panel() {
- read -re -p $'\033[33mУстановить ПО для туннелирования?\033[0m \033[32m(3xui, marzban, wg, 3proxy или Enter для пропуска): \033[0m' answer_panel || answer_panel=""
+ local answer_panel clean_answer
+ local skip_file="$ZATOR_ROOT/.skip-tunnel-install-prompt"
+ [ ! -f "$skip_file" ] || return 0
+
+ read -re -p $'\033[33mУстановить ПО для туннелирования?\033[0m \033[32m(3xui, marzban, wg, 3proxy; Enter — пропустить, 9 — нет и больше не спрашивать): \033[0m' answer_panel || answer_panel=""
  # Удаляем лишние символы и пробелы, приводим к верхнему регистру
  clean_answer=$(echo "$answer_panel" | tr '[:lower:]' '[:upper:]')
  if [[ -z "$clean_answer" ]]; then
      echo "Пропуск установки ПО туннелирования."
+ elif [[ "$clean_answer" == "9" ]]; then
+     if mkdir -p "$ZATOR_ROOT" && touch "$skip_file"; then
+         echo "Предложение установить ПО для туннелирования отключено."
+     else
+         echo -e "${yellow}Не удалось сохранить отказ от установки ПО для туннелирования.${plain}" >&2
+     fi
  elif [[ "$clean_answer" == "3XUI" ]]; then
      echo "Установка 3x-ui панели."
      bash <(curl -Ls https://raw.githubusercontent.com/mhsanaei/3x-ui/master/install.sh)

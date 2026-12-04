@@ -31,7 +31,7 @@ z2r_detect_platform() {
 
   OSystem=
   case "$release" in
-    ubuntu|debian|endeavouros|arch|raspbian) OSystem=VPS ;;
+    ubuntu|debian|endeavouros|arch|raspbian|mageia) OSystem=VPS ;;
     openwrt|immortalwrt|asuswrt|x-wrt|kwrt|istoreos) OSystem=WRT ;;
     entware) OSystem=entware ;;
     *)
