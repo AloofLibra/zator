@@ -2945,8 +2945,7 @@ while true; do
  if [ "$hardware" = "keenetic" ]; then
   opkg install coreutils-sort coreutils-nohup grep gzip ipset iptables xtables-addons_legacy 2>/dev/null || apk add coreutils grep gzip ipset iptables xtables-addons_legacy 2>/dev/null || echo -e "${red}Не удалось доустановить Entware-пакеты (coreutils/grep/ipset/iptables): проверьте доступность bin.entware.net или выполните вручную 'opkg install coreutils-sort coreutils-nohup grep gzip ipset iptables xtables-addons_legacy'. Продолжаю установку.${plain}"
   opkg install kmod_ndms 2>/dev/null || apk add kmod_ndms 2>/dev/null || echo -e "${red}Не удалось установить kmod_ndms. Если у вас не keenetic - игнорируйте.${plain}"
-  insmod /lib/modules/$(uname -r)/ip_set_bitmap_port.ko
-  
+  insmod /lib/modules/$(uname -r)/ip_set_bitmap_port.ko || true
  elif [ "$hardware" = "merlin" ]; then
   opkg install coreutils-sort coreutils-nohup grep gzip ipset iptables xtables-addons_legacy 2>/dev/null || apk add coreutils grep gzip ipset iptables xtables-addons_legacy 2>/dev/null || echo -e "${red}Не удалось доустановить пакеты (coreutils/grep/ipset/iptables): проверьте доступность репозитория Entware. Продолжаю установку.${plain}"
  fi
