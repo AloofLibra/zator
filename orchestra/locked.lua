@@ -1138,6 +1138,14 @@ function circular_locked(ctx, desync)
 
   local scope = desync_client_scope(desync)
   local locked = locked_strategy_for_profile(profile, proto, scope)
+  if not locked and host and not host:match("^[%d.]+$") and
+      tostring(desync.arg and desync.arg.key or base_profile) == "3" then
+    local parent = host:match("^[^.]+%.(.+)$")
+    while parent and not locked and not parent:match("^%d+$") do
+      locked = locked_strategy_for_profile(parent, proto, scope)
+      parent = parent:match("^[^.]+%.(.+)$")
+    end
+  end
   if (not locked) and profile ~= base_profile then
     locked = locked_strategy_for_profile(base_profile, proto, scope)
     if locked then

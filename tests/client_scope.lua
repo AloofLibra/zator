@@ -66,6 +66,8 @@ G.VERDICT_PASS = 0
 G.DLOG = function() end
 G.orchestrate = function() end
 G.automate_host_record = function() return {} end
+G.execution_plan_cancel = function() end
+G.plan_clear = function(desync) desync.plan = {} end
 G.plan_instance_pop = function(desync)
   return table.remove(desync.plan, 1)
 end
@@ -86,8 +88,8 @@ local function run_circular(fwmark, hostname, profile)
     hostname = hostname,
     profile = profile,
     track = { lua_state = {} },
-    arg = {},
-    plan = {{arg = {strategy = 1}}, {arg = {strategy = 2}}},
+    arg = {key = profile},
+    plan = {{arg = {strategy = 1}}, {arg = {strategy = 2}}, {arg = {strategy = 3}}},
   }
   assert(G.circular_locked({}, desync) == 0, "circular selection must preserve pass verdict")
   return table.remove(selected, 1), desync.track.lua_state.client_scope
@@ -96,6 +98,34 @@ local strategy, scope = run_circular(0x0100, "example.com", "example.com")
 assert(strategy == 2 and scope == "mark:1", "first client must use its scoped lock")
 strategy, scope = run_circular(0x0200, "example.com", "example.com")
 assert(strategy == 1 and scope == "mark:2", "second client must use its scoped lock")
+
+G.locked_load_lines_for_tests({
+  "mark:1\texample.com\ttls\t2",
+  "default\texample.com\ttls\t1",
+  "default\tapi.example.com\ttls\t1",
+  "default\toff.example.com\ttls\t0",
+  "default\t2\ttls\t1",
+  "default\t3\ttls\t3",
+  "default\t0.0.1\ttls\t1",
+})
+assert(run_circular(0x0100, "deep.www.example.com", "3") == 2,
+  "RKN subdomains must inherit the scoped parent lock at any depth")
+assert(run_circular(0x0200, "www.example.com", "3") == 1,
+  "another client must inherit the default parent lock")
+assert(run_circular(0x0100, "api.example.com", "3") == 1,
+  "an exact lock must win over the parent lock")
+assert(run_circular(0x0100, "deep.api.example.com", "3") == 1,
+  "the nearest parent lock must win over a broader lock")
+assert(run_circular(0x0100, "deep.off.example.com", "3") == nil,
+  "an inherited zero lock must disable processing")
+assert(run_circular(0x0100, "otherexample.com", "3") == 3,
+  "unrelated names must use the profile lock")
+assert(run_circular(0x0100, "127.0.0.1", "3") == 3,
+  "an IP address must not inherit domain locks")
+assert(run_circular(0x0100, "host.2", "3") == 3,
+  "a numeric suffix must not inherit another profile's lock")
+assert(run_circular(0x0100, "www.example.com", "4") == 1,
+  "other profiles must retain exact-only matching")
 
 -- Disabled/missing scope remains legacy-compatible and falls back to default.
 G.CLIENT_SCOPE_ENABLE = nil
