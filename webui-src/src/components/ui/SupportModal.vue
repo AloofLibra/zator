@@ -1,5 +1,23 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { bundledSupporters, fetchSupporters } from '../../api/supporters'
+
+const supporters = ref(bundledSupporters)
+const supportersLoading = ref(false)
+const supportersFailed = ref(false)
+
+async function loadSupporters() {
+  if (supportersLoading.value) return
+  supportersLoading.value = true
+  supportersFailed.value = false
+  try {
+    supporters.value = await fetchSupporters()
+  } catch {
+    supportersFailed.value = true
+  } finally {
+    supportersLoading.value = false
+  }
+}
 
 const open = ref(false)
 const visible = ref(false)
@@ -57,6 +75,7 @@ function toggleAnthem() {
 }
 
 function openModal() {
+  void loadSupporters()
   catMood.value = 0
   open.value = true
   requestAnimationFrame(() => {
@@ -101,18 +120,17 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown, true))
       <div class="support-community">
         <section class="support-credits" aria-labelledby="support-credits-title">
           <h3 id="support-credits-title">Спасибо за поддержку</h3>
+          <p v-if="supportersLoading" class="modal-message" role="status">Обновляем список…</p>
+          <p v-else-if="supportersFailed" class="modal-message" role="status">Не удалось обновить список с GitHub. Показана сохранённая копия.</p>
           <h4>Помогли в разработке</h4>
           <ul class="support-names">
-            <li>DarkMaz</li><li>Bank</li><li>a1ligat0r</li>
+            <li v-for="(name, index) in supporters.development" :key="index">{{ name }}</li>
           </ul>
           <h4>Поддержали денежкой</h4>
           <ul class="support-names">
-            <li>Wusspoppin</li><li>Швейк</li><li>BestFridayxD</li>
-            <li>a1ligat0r</li><li>Данил</li><li>DarkMaz</li>
-            <li>rmzspb</li><li>Артём</li><li>Kir_obrezkov</li>
-            <li>Джун</li><li>AleksCool</li><li>railwayfx</li><li>Ensae</li>
+            <li v-for="(name, index) in supporters.donations" :key="index">{{ name }}</li>
           </ul>
-          <p class="modal-message">и ещё 5 анонимусов пожелавших остаться неизвестными</p>
+          <p v-for="(line, index) in supporters.note" :key="index" class="modal-message">{{ line }}</p>
         </section>
 
         <section class="support-cat" aria-labelledby="support-cat-title">

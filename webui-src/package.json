@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vite build && node scripts/stamp-assets.mjs",
     "check": "vue-tsc --noEmit",
+    "test:supporters": "node scripts/test-supporters.mjs",
     "pack": "node scripts/pack-zator-tar.mjs"
   },
   "dependencies": {

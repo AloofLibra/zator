@@ -1,0 +1,34 @@
+# Благодарности WebUI. Одно имя на строку, без ссылок и HTML.
+# Правьте этот файл в ветке zator: открытая заново панель загрузит изменения
+# с GitHub (кеш GitHub может обновляться несколько минут). Релиз не нужен.
+# Секции development и donations обязательны; note — текст под списками.
+
+[development]
+DarkMaz
+Bank
+a1ligat0r
+Sehat1137
+
+[donations]
+Wusspoppin
+Швейк
+BestFridayxD
+a1ligat0r
+Данил
+DarkMaz
+rmzspb
+Артём
+Kir_obrezkov
+Джун
+AleksCool
+railwayfx
+Ensae
+Владимир
+Шаман
+Lordorakus
+Ringer
+Легушька
+Я!
+
+[note]
+и ещё 5 анонимусов пожелавших остаться неизвестными
