@@ -17,9 +17,9 @@
 # Режимы:
 #   quick  (~5с)   синтаксис всех shell/lua (псевдотест syntax) + дешёвые
 #                  статические тесты. Запускать после любой правки.
-#   shell  (~3мин) всё, что смотрит в z2r.sh / lib / config.default (параллельно).
-#   webui  (~2мин) панель: сборка артефактов, CGI, мок-сервер (параллельно).
-#   full   (~25мин→~8мин) весь набор параллельно; перед коммитом в zator/релизом.
+#   shell  всё, что смотрит в z2r.sh / lib / config.default (параллельно).
+#   webui  панель: сборка артефактов, CGI (параллельно).
+#   full   весь набор параллельно; перед коммитом в zator/релизом.
 #
 # Примеры:
 #   bash tests/run.sh            # quick
@@ -45,7 +45,7 @@ all_tests() {
   ls tests/*_smoke.sh | sort
 }
 
-QUICK_STATIC='blob_profile client_scope_webui flavor keenetic_bindfix keenetic_wan telemetry sni_pool ui_validation uninstall webui_build'
+QUICK_STATIC='flavor fwtype_update orchestra_write uninstall webui_build'
 QUICK_FILES='z2r.sh lib/*.sh lua/*.lua orchestra/*.lua webui/cgi-bin/*.cgi webui/cgi-bin/_lib.sh'
 
 selection=""
@@ -56,10 +56,10 @@ case "$mode" in
     done
     ;;
   shell)
-    selection="$(all_tests | grep -Ev 'webui_|ui_validation|supersweep|tls_check|client_scope_menu' | tr '\n' ' ')"
+    selection="$(all_tests | grep -v '/webui_' | tr '\n' ' ')"
     ;;
   webui)
-    selection="$(all_tests | grep -E 'webui_|ui_validation' | tr '\n' ' ')"
+    selection="$(all_tests | grep -E '/webui_' | tr '\n' ' ')"
     ;;
   full)
     selection="$(all_tests | tr '\n' ' ')"

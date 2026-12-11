@@ -43,9 +43,10 @@ css_v="$(printf '%s' "$html" | grep -o 'styles\.css?v=[0-9a-f]\{8\}' | head -1 |
 [ "$app_v" = "$(hash8 "$WWW/app.js")" ] || fail "app.js?v= не совпадает с sha256 файла"
 [ "$css_v" = "$(hash8 "$WWW/styles.css")" ] || fail "styles.css?v= не совпадает с sha256 файла"
 
-# валидный JS (минифицированный IIFE обязан парситься)
+# валидный JS (минифицированный IIFE обязан парситься); относительный путь —
+# native node под MSYS не понимает /c/...-префикс bash-пути
 if command -v node >/dev/null 2>&1; then
-  node --check "$WWW/app.js" || fail "webui/app.js не парсится как JS"
+  (cd "$WWW" && node --check app.js) || fail "webui/app.js не парсится как JS"
 fi
 
 # сорсы сборки существуют и типизируются конфигурацией
