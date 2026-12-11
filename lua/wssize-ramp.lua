@@ -21,10 +21,6 @@ function wssize_ramp(ctx, desync)
 	local tcp, state = dis.tcp, track.lua_state
 	local flags = tcp.th_flags
 	if bitand(flags, TH_FIN + TH_RST) ~= 0 then return end
-	if not state.wssize_ramp_cutoff then
-		direction_cutoff_opposite(ctx, desync)
-		state.wssize_ramp_cutoff = true
-	end
 
 	if bitand(tcp.th_flags, TH_SYN) ~= 0 then
 		local i = find_tcp_option(tcp.options, TCP_KIND_SCALE)
@@ -72,6 +68,10 @@ function wssize_ramp(ctx, desync)
 			local acked = (tcp.th_ack - server.seq0 - 1) % 4294967296
 			if acked < 2147483648 and acked >= state.wssize_ramp_open then state.wssize_ramp_opened = true end
 		end
+		-- The window is open (or seq tracking is gone): stop scheduling this
+		-- instance for incoming packets for the rest of the connection.
+		-- Outgoing keeps running for window compensation in full mode.
+		if state.wssize_ramp_opened then instance_cutoff_shim(ctx, desync, false) end
 	end
 	if not state.wssize_ramp_opened then
 		if tcp.th_win ~= state.wssize_ramp_wsize then tcp.th_win = state.wssize_ramp_wsize; return VERDICT_MODIFY end

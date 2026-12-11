@@ -1,4 +1,4 @@
-local calls, lite_cutoffs = 0, 0
+local calls, lite_cutoffs, in_cutoffs = 0, 0, 0
 TH_SYN, TH_ACK, TH_FIN, TH_RST = 0x02, 0x10, 0x01, 0x04
 TCP_KIND_SCALE, VERDICT_MODIFY = 3, 2
 function bitand(a, b)
@@ -9,12 +9,14 @@ function bitand(a, b)
   end
   return out
 end
-function direction_cutoff_opposite() end
 function direction_check() return true end
 function instance_cutoff_shim(_, desync, dir)
   if dir == true then
     lite_cutoffs = lite_cutoffs + 1
     desync.track.lua_state.wssize_ramp_lite_cutoff = true
+  elseif dir == false then
+    in_cutoffs = in_cutoffs + 1
+    desync.track.lua_state.wssize_ramp_in_cutoff = true
   else
     calls = calls + 1
   end
@@ -41,10 +43,17 @@ local function packet(ack, win)
 end
 local before = packet(1001)
 assert(wssize_ramp({}, before) == nil and before.dis.tcp.th_win == 1)
+-- Before the window opens the instance stays scheduled for incoming packets.
+assert(in_cutoffs == 0)
 local open = packet(1002, 65535)
 assert(wssize_ramp({}, open) == nil and open.dis.tcp.th_win == 65535)
+-- The opening ACK records the incoming cutoff once; outgoing stays active for
+-- window compensation in full mode.
+assert(in_cutoffs == 1 and open.track.lua_state.wssize_ramp_in_cutoff)
 local after = packet(1001, 100)
 assert(wssize_ramp({}, after) == VERDICT_MODIFY and after.dis.tcp.th_win == 12800)
+-- Later packets do not re-record the cutoff; outgoing still scales the window.
+assert(in_cutoffs == 1)
 
 local lite_state = {}
 lite_state.wssize_ramp_shift, lite_state.wssize_ramp_opened = 7, false
@@ -55,6 +64,9 @@ lite.track.lua_state = lite_state
 lite.arg.mode = "lite"
 assert(wssize_ramp({}, lite) == nil and lite.dis.tcp.th_win == 100)
 assert(lite_cutoffs == 1 and lite_state.wssize_ramp_lite_cutoff)
+-- The opening ACK in lite registers both cutoffs: incoming (window restored)
+-- and outgoing (pass-through afterwards).
+assert(lite_state.wssize_ramp_in_cutoff)
 local lite_after = packet(1001, 200)
 lite_after.track.lua_state = lite_state
 lite_after.arg.mode = "lite"
@@ -66,8 +78,11 @@ local missing_seq_state = {
 }
 local missing_seq = {dis={ip={ip_dst=string.char(188,244,8,77)},tcp={th_flags=TH_ACK,th_ack=1002,th_win=100}},
   track={lua_state=missing_seq_state},outgoing=true,arg={ip="188.244.8.77"}}
+local in_before_failopen = in_cutoffs
 assert(wssize_ramp({}, missing_seq) == VERDICT_MODIFY and missing_seq.dis.tcp.th_win == 12800)
 assert(missing_seq_state.wssize_ramp_opened)
+-- Fail-open also drops the instance from the incoming direction.
+assert(in_cutoffs == in_before_failopen + 1)
 
 local narrow_scale = packet(1002, 100)
 narrow_scale.dis.tcp.th_flags = TH_SYN
