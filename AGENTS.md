@@ -266,6 +266,11 @@ Minimum validation after edits:
 
 ## Smoke tests
 
+Coverage is only required for critical functionality: shell/Lua syntax, config and
+strategy locks, install/deploy, uninstall, basic WebUI install. Do not add smoke
+tests for feature logic unless explicitly asked — the suite is intentionally narrow
+(9 tests); do not bloat it back.
+
 Single runner for humans and agents — `tests/run.sh`. Modes: `quick`
 (~15s: `bash -n` over all shell files + the cheapest static tests — run
 after any edit), `shell` (everything touching z2r.sh/lib/config.default
