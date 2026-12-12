@@ -109,7 +109,7 @@
 ### Одна команда
 
 ```bash
-curl -O https://raw.githubusercontent.com/AloofLibra/z4r/z2r/z2r && sh z2r
+curl -fL -o zator-install.sh https://raw.githubusercontent.com/AloofLibra/zator/zator/zator && sh zator-install.sh
 ```
 
 ### Что происходит при установке
@@ -242,7 +242,7 @@ curl -O https://raw.githubusercontent.com/AloofLibra/z4r/z2r/z2r && sh z2r
 | Параметр | Значение |
 |---|---|
 | `RAW_URL` | репозиторий zator (меняется командой с URL, см. ниже) |
-| `INSTALLER_URL` | откуда обновляется сам загрузчик `z2r`; задаётся вторым URL после репозитория (для форков подставляется автоматически); сбрасывается командой `default` |
+| `INSTALLER_URL` | явный URL самообновления лаунчера; задаётся вторым URL после репозитория. Если не задан, для GitHub-форка используется файл `zator` в выбранной ветке. Сбрасывается командой `default` |
 | `AUTOUPDATE` | `on` \| `off` — ключи `-no-update` / `-update` |
 | `DEPLOY_VARIANT` | `core` \| `webui` \| `full` — постоянный вариант архива вместо автоопределения (пишется только вручную) |
 

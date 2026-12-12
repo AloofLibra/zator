@@ -40,7 +40,7 @@ verify_bundle() {
     [ -s "$manifest" ] || fail "в архиве отсутствует MANIFEST.files"
     while read -r expected_size rel; do
         case "$rel" in
-            payload/*|vendor/*|zator-*.tar.gz|z2r|README.txt) ;;
+            payload/*|vendor/*|zator-*.tar.gz|z2r|zator|README.txt) ;;
             *) fail "некорректный путь в MANIFEST.files: $rel" ;;
         esac
         case "$rel" in
@@ -82,8 +82,11 @@ done
 [ "$archive_count" -gt 0 ] || fail "в vendor отсутствует release-архив zapret2"
 [ "$archive_count" -le 2 ] || fail "в vendor найдено слишком много release-архивов zapret2"
 
+existing_z2r=$(command -v z2r 2>/dev/null || true)
 if [ -n "${Z2R_BIN_PATH:-}" ]; then
     BIN_PATH="$Z2R_BIN_PATH"
+elif [ "${existing_z2r#/}" != "$existing_z2r" ] && [ -f "$existing_z2r" ]; then
+    BIN_PATH="$existing_z2r"
 elif [ -x /sbin/procd ] && [ -d /bin ] && [ -w /bin ]; then
     BIN_PATH="/bin/z2r"
 elif [ -d /opt/bin ]; then
@@ -97,9 +100,6 @@ else
 fi
 
 command -v bash >/dev/null 2>&1 || fail "bash не найден; установите bash до запуска архивной установки"
-
-cp -f "$launcher_dir/z2r" "$BIN_PATH"
-chmod +x "$BIN_PATH"
 
 if [ -n "$ZATOR_TAR" ]; then
     stage_dir=$(mktemp -d "${TMPDIR:-/tmp}/z2r_offline.XXXXXX") || fail "не удалось создать временный каталог"
@@ -133,6 +133,26 @@ else
     chmod +x "$INSTALL_DIR/z2r.sh"
     echo "Компоненты z2r установлены из архива."
     export Z2R_PROJECT_DIR="$PAYLOAD_DIR"
+fi
+
+if [ -f "$BUNDLE_DIR/zator" ]; then
+    # Один и тот же установленный лаунчер для сетевой и офлайн-сборки.
+    Z2R_BIN_PATH="$BIN_PATH" Z2R_LAUNCHER_INSTALL_ONLY=1 sh "$BUNDLE_DIR/zator"
+    if [ ! -f "$INSTALL_DIR/z2r.conf" ]; then
+        printf 'AUTOUPDATE=off\n' > "$INSTALL_DIR/z2r.conf"
+    fi
+    version_env="$INSTALL_DIR/zator/extra_strats/cache/deploy/version.env"
+    if [ ! -f "$version_env" ]; then
+        mkdir -p "${version_env%/*}"
+        printf 'TRACKING="offline-%s"\n' "$ZAPRET2_VERSION" > "$version_env"
+    fi
+else
+    # Бандл из старого дерева: не пишем поверх цели существующей ссылки.
+    bin_temp=$(mktemp "${BIN_PATH}.XXXXXX") || fail "не удалось создать временный launcher"
+    trap 'rm -f "$bin_temp"' EXIT
+    cp "$launcher_dir/z2r" "$bin_temp"
+    chmod 755 "$bin_temp"
+    mv -f "$bin_temp" "$BIN_PATH"
 fi
 
 export Z2R_OFFLINE=1

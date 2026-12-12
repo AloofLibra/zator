@@ -316,6 +316,10 @@ bundle_dir="$work_dir/$bundle_name"
 mkdir -p "$bundle_dir/vendor"
 
 cp -f "$REPO_DIR/offline/z2r" "$bundle_dir/z2r"
+if [ -f "$REPO_DIR/zator" ]; then
+  sh -n "$REPO_DIR/zator" || fail "синтаксическая ошибка в лаунчере zator"
+  cp -f "$REPO_DIR/zator" "$bundle_dir/zator"
+fi
 
 if [ -n "$zator_tar" ]; then
   cp -f "$zator_tar" "$bundle_dir/$(basename -- "$zator_tar")"

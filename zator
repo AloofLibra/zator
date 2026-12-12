@@ -1,0 +1,1555 @@
+#!/bin/sh
+# Z2R_BASH_LAUNCHER
+
+# Основной путь обновления zator - tar-релизы GitHub (zator-{core,webui,full}.tar.gz,
+# собирает webui-src/scripts/pack-zator-tar.mjs). Развёртывание делегируется
+# /opt/zator/z2r_lib/deploy.sh. На свежей установке лаунчер делает только
+# bootstrap: скачать архив, проверить, вытащить lib/deploy.sh и передать
+# ему управление (место/staging/манифест/version.env — целиком deploy.sh,
+# дублей логики больше нет). Пофайловый raw-путь остаётся резервом:
+# -raw-update, недоступность релизов.
+# Флаги: -no-update, -raw-update, update, check, --variant=core|webui|full,
+#        --version=<релиз> (пин), --tar <файл>, --force (принудительная
+#        установка свежего релиза), --beta (разрешить бета-релизы).
+
+# Z2R_INSTALL_DIR/Z2R_BIN_PATH/Z2R_RELEASES_URL/Z2R_RELEASES_API — оверрайды для тестов песочницы
+INSTALL_DIR="${Z2R_INSTALL_DIR:-/opt}"
+Z2R_CONF="${INSTALL_DIR}/z2r.conf"
+DEFAULT_BRANCH="zator"
+DEFAULT_RAW_URL="https://raw.githubusercontent.com/AloofLibra/zator/${DEFAULT_BRANCH}"
+RAW_URL="$DEFAULT_RAW_URL"
+API_BASE_URL=""
+LEGACY_INSTALLER_URL="https://raw.githubusercontent.com/AloofLibra/z4r/z2r/z2r"
+DEFAULT_INSTALLER_URL="$DEFAULT_RAW_URL/zator"
+INSTALLER_URL=""
+LIB_FILES_FALLBACK="ui.sh provider.sh telemetry.sh recommendations.sh netcheck.sh premium.sh strategies.sh submenus.sh actions.sh config.sh orchestra_state.sh tui.sh"
+LIB_FILES_REQUIRED="config.sh orchestra_state.sh"
+MAX_DOWNLOAD_JOBS=3
+SHA_CACHE_DIR="${INSTALL_DIR}/zator/.z2r_sha_cache"
+ZATOR_ROOT="${INSTALL_DIR}/zator"
+DEPLOY_VERSION_FILE="$ZATOR_ROOT/extra_strats/cache/deploy/version.env"
+RELEASES_BASE="https://github.com/AloofLibra/zator/releases/download"
+RELEASES_URL_OVERRIDE="${Z2R_RELEASES_URL:-}"
+RELEASES_API_OVERRIDE="${Z2R_RELEASES_API:-}"
+LATEST_JSON="/tmp/z2r_latest_$$.json"
+AUTOUPDATE="on"
+CHANNEL="stable"
+DEPLOY_VARIANT=""
+# Дополнительные аргументы curl для raw.githubusercontent.com.
+# Заполняется только после проверки IP через DoH; TLS-проверку не отключаем.
+RAW_DL_EXTRA_ARGS=""
+
+load_conf() {
+    [ -f "$Z2R_CONF" ] || return 1
+    conf_raw=$(sed -n 's/^RAW_URL=//p' "$Z2R_CONF" 2>/dev/null | tr -d '\r' | tail -n 1)
+    case "$conf_raw" in
+        http://*|https://*)
+            case "$conf_raw" in
+                *[[:space:]]*|"") ;;
+                *) RAW_URL="$conf_raw" ;;
+            esac
+            ;;
+    esac
+    conf_installer=$(sed -n 's/^INSTALLER_URL=//p' "$Z2R_CONF" 2>/dev/null | tr -d '\r' | tail -n 1)
+    case "$conf_installer" in
+        "$LEGACY_INSTALLER_URL") INSTALLER_URL="$DEFAULT_INSTALLER_URL" ;;
+        http://*|https://*)
+            case "$conf_installer" in
+                *[[:space:]]*|"") ;;
+                *) INSTALLER_URL="$conf_installer" ;;
+            esac
+            ;;
+    esac
+    conf_autoupdate=$(sed -n 's/^AUTOUPDATE=//p' "$Z2R_CONF" 2>/dev/null | tr -d '\r' | tail -n 1)
+    case "$conf_autoupdate" in
+        on|off) AUTOUPDATE="$conf_autoupdate" ;;
+    esac
+    conf_variant=$(sed -n 's/^DEPLOY_VARIANT=//p' "$Z2R_CONF" 2>/dev/null | tr -d '\r' | tail -n 1)
+    case "$conf_variant" in
+        core|webui|full) DEPLOY_VARIANT="$conf_variant" ;;
+    esac
+    conf_channel=$(sed -n 's/^CHANNEL=//p' "$Z2R_CONF" 2>/dev/null | tr -d '\r' | tail -n 1)
+    case "$conf_channel" in
+        beta) CHANNEL="beta" ;;
+    esac
+}
+
+migrate_installer_url() (
+    [ "${conf_installer:-}" = "$LEGACY_INSTALLER_URL" ] || exit 0
+    conf_tmp=$(mktemp "${Z2R_CONF}.XXXXXX") || exit 1
+    trap 'rm -f "$conf_tmp"' EXIT
+    awk -v old="INSTALLER_URL=$LEGACY_INSTALLER_URL" -v new="INSTALLER_URL=$DEFAULT_INSTALLER_URL" '
+        $0 == old { $0 = new }
+        $0 == old "\r" { $0 = new "\r" }
+        { print }
+    ' "$Z2R_CONF" > "$conf_tmp" && mv -f "$conf_tmp" "$Z2R_CONF"
+)
+
+save_conf() {
+    mkdir -p "$INSTALL_DIR" 2>/dev/null
+    conf_tmp="${Z2R_CONF}.tmp.$$"
+    if printf 'RAW_URL=%s\nBRANCH=%s\nINSTALLER_URL=%s\nAUTOUPDATE=%s\nCHANNEL=%s\nDEPLOY_VARIANT=%s\n' "$RAW_URL" "$BRANCH" "$INSTALLER_URL" "$AUTOUPDATE" "$CHANNEL" "$DEPLOY_VARIANT" > "$conf_tmp" 2>/dev/null; then
+        mv -f "$conf_tmp" "$Z2R_CONF" || rm -f "$conf_tmp"
+    else
+        rm -f "$conf_tmp"
+        echo "⚠ Не удалось записать $Z2R_CONF"
+    fi
+}
+
+derive_repo_endpoints() {
+    INSTALLER_DOWNLOAD_URL="${INSTALLER_URL:-$DEFAULT_INSTALLER_URL}"
+    case "$RAW_URL" in
+        https://raw.githubusercontent.com/*/*/*)
+            repo_owner=$(printf '%s' "$RAW_URL" | cut -d/ -f4)
+            repo_name=$(printf '%s' "$RAW_URL" | cut -d/ -f5)
+            API_BASE_URL="https://api.github.com/repos/${repo_owner}/${repo_name}/contents"
+            RELEASES_BASE="https://github.com/${repo_owner}/${repo_name}/releases/download"
+            [ -n "$RELEASES_URL_OVERRIDE" ] && RELEASES_BASE="$RELEASES_URL_OVERRIDE"
+            INSTALLER_DOWNLOAD_URL="${INSTALLER_URL:-${RAW_URL%/}/zator}"
+            ;;
+        *)
+            API_BASE_URL=""
+            ;;
+    esac
+}
+
+# TUI — только локальный запуск: до DNS, проверки пакетов и записи файлов.
+if [ "${1:-}" = --tui ]; then
+    [ -r "$INSTALL_DIR/z2r.sh" ] || { echo "TUI: сначала установите Bash Zator." >&2; exit 1; }
+    command -v bash >/dev/null 2>&1 || { echo "TUI: bash не найден." >&2; exit 1; }
+    export Z2R_CONF
+    cd "$INSTALL_DIR" || exit 1
+    exec bash ./z2r.sh "$@"
+fi
+
+LAUNCHER_ARGC=$#
+load_conf
+
+print_usage() {
+    echo "zator — загрузчик Bash Zator (совместимая команда: z2r)"
+    echo ""
+    echo "Запуск без аргументов: проверка обновлений, автообновление при"
+    echo "наличии нового релиза и запуск меню z2r (z2r.sh)."
+    echo ""
+    echo "Использование: z2r [команда] [ключи] [URL репозитория]"
+    echo ""
+    echo "Команды:"
+    echo "  help     эта справка"
+    echo "  conf     показать конфиг и установленную версию"
+    echo "  update   обновить zator до последнего релиза сейчас"
+    echo "  check    только проверить обновления, ничего не качать"
+    echo "  default  вернуться к репозиторию автора, конфиг удаляется"
+    echo ""
+    echo "Ключи на текущий запуск, в конфиг не пишутся:"
+    echo "  --tui           открыть терминальную панель без проверок сети и обновлений"
+    echo "  -skip-update    пропустить обновление этим запуском"
+    echo "  -raw-update     обновиться пофайлово из ветки, старый режим,"
+    echo "                 только этот запуск"
+    echo "  --variant=V     какой архив качать этим запуском:"
+    echo "                 core | webui | full"
+    echo "  --tar ФАЙЛ     установить из локального tar.gz"
+    echo "  --force         принудительно поставить самый свежий релиз"
+    echo "                 канала, не сверяясь с установленной версией."
+    echo "                 Чинит установку без version.env, с непомеченной"
+    echo "                 версией, закреплённой старой или только web-панелью"
+    echo "  --beta          разрешить бета-релизы этим запуском; без ключа"
+    echo "                 ставятся только стабильные"
+    echo ""
+    echo "Источник релизов: стандартный GitHub или переменная Z2R_RELEASES_URL."
+    echo "Каналы: бета — релиз с \"beta\" в имени в любом регистре. Обычные"
+    echo "запуск и автообновление ставят только стабильные релизы; если"
+    echo "движущийся latest оказался бетой, берётся свежий номерной"
+    echo "стабильный релиз. Бета ставится только явно (--beta)."
+    echo "Ключи с постоянным эффектом:"
+    echo "  -no-update      выключить автообновление насовсем:"
+    echo "                 пишет AUTOUPDATE=off в конфиг, ручное"
+    echo "                 обновление остаётся (update, меню п.5)"
+    echo "  -update         включить автообновление обратно:"
+    echo "                 пишет AUTOUPDATE=on в конфиг"
+    echo "  -beta           включить бета-канал насовсем (для тестов):"
+    echo "                 пишет CHANNEL=beta в конфиг, обновления"
+    echo "                 ставят и бета-релизы; --beta — только на"
+    echo "                 один запуск"
+    echo "  -stable         вернуться на стабильный канал:"
+    echo "                 пишет CHANNEL=stable в конфиг"
+    echo "  --version=TAG   поставить конкретный релиз и закрепить его:"
+    echo "                 автообновление выключится, пока не обновишь"
+    echo "                 вручную (update или меню п.5)"
+    echo ""
+    echo "URL репозитория — сохраняется в конфиг:"
+    echo "  https://raw.githubusercontent.com/<владелец>/<репо>/<ветка>"
+    echo "  Переключает устройство на выбранный репозиторий, релизы"
+    echo "  берутся из него же."
+    echo ""
+    echo "Конфиг $Z2R_CONF, постоянные ключи:"
+    echo "  RAW_URL         репозиторий, меняется командой с URL"
+    echo "  INSTALLER_URL   откуда обновляется сам загрузчик z2r;"
+    echo "                  задаётся вторым URL после репозитория"
+    echo "                  (для форков подставляется автоматически),"
+    echo "                  сбрасывается командой default"
+    echo "  AUTOUPDATE      on | off - ключи -no-update / -update"
+    echo "  CHANNEL         stable | beta - ключи -stable / -beta;"
+    echo "                  бета-канал ставит и бета-релизы (тесты)"
+    echo "  DEPLOY_VARIANT  core | webui | full - постоянный вариант"
+    echo "                  архива вместо автоопределения, пишется"
+    echo "                  только вручную"
+}
+
+show_conf() {
+    echo "Конфиг: $Z2R_CONF"
+    if [ -f "$Z2R_CONF" ]; then
+        echo "---"
+        cat "$Z2R_CONF"
+        echo "---"
+    else
+        echo "файл не найден, используются значения по умолчанию"
+    fi
+    echo ""
+    echo "Репозиторий:    $RAW_URL"
+    echo "Загрузчик:      $INSTALLER_DOWNLOAD_URL"
+    echo "Автообновление: $AUTOUPDATE"
+    echo "Канал релизов:  ${CHANNEL}"
+    echo "Вариант архива: ${DEPLOY_VARIANT:-auto}"
+    if [ -f "$DEPLOY_VERSION_FILE" ]; then
+        echo ""
+        echo "Установлено:"
+        grep -E '^(ZATOR_VERSION|ZATOR_DATE|WEBUI_VERSION|WEBUI_DATE|TRACKING)=' "$DEPLOY_VERSION_FILE"
+    fi
+}
+
+# Флаги развёртывания разбираем до первого позиционного аргумента (URL/default).
+NO_UPDATE=0
+RAW_UPDATE=0
+CMD_UPDATE=0
+CMD_CHECK=0
+PERSIST_AUTOUPDATE=0
+PERSIST_AUTOUPDATE_ON=0
+PERSIST_CHANNEL=0
+FORCE_UPDATE=0
+BETA_ALLOWED=0
+[ "$CHANNEL" = "beta" ] && BETA_ALLOWED=1
+DEPLOY_VARIANT_ARG=""
+DEPLOY_VERSION_ARG=""
+LOCAL_TAR=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        help|-h|--help) print_usage; exit 0 ;;
+        conf|config) derive_repo_endpoints; show_conf; exit 0 ;;
+        --tui) echo "TUI: запускайте zator --tui без флагов обновления." >&2; exit 2 ;;
+        -skip-update) NO_UPDATE=1; shift ;;
+        -no-update) NO_UPDATE=1; AUTOUPDATE="off"; PERSIST_AUTOUPDATE=1; shift ;;
+        -update) AUTOUPDATE="on"; PERSIST_AUTOUPDATE_ON=1; shift ;;
+        -raw-update) RAW_UPDATE=1; shift ;;
+        --force|-force) FORCE_UPDATE=1; CMD_UPDATE=1; shift ;;
+        --beta) BETA_ALLOWED=1; shift ;;
+        -beta) CHANNEL="beta"; BETA_ALLOWED=1; PERSIST_CHANNEL=1; shift ;;
+        -stable) CHANNEL="stable"; BETA_ALLOWED=0; PERSIST_CHANNEL=1; shift ;;
+        update) CMD_UPDATE=1; shift ;;
+        check) CMD_CHECK=1; shift ;;
+        --variant=core|--variant=webui|--variant=full) DEPLOY_VARIANT_ARG="${1#--variant=}"; shift ;;
+        --version=*) DEPLOY_VERSION_ARG="${1#--version=}"; shift ;;
+        --tar)
+            [ $# -ge 2 ] || { echo "Ошибка: --tar требует путь к файлу"; exit 1; }
+            LOCAL_TAR="$2"
+            shift 2
+            ;;
+        -*) echo "⚠ Неизвестный флаг: $1 (игнорируется, справка: z2r help)"; shift ;;
+        *) break ;;
+    esac
+done
+
+URL_ARGS_GIVEN=0
+case "${1:-}" in
+    default)
+        RAW_URL="$DEFAULT_RAW_URL"
+        INSTALLER_URL=""
+        conf_installer=""
+        if [ -f "$Z2R_CONF" ]; then
+            rm -f "$Z2R_CONF" && echo "✓ $Z2R_CONF удалён, используются значения по умолчанию"
+        else
+            echo "Значения по умолчанию (файл $Z2R_CONF не найден)"
+        fi
+        shift
+        ;;
+    http://*|https://*)
+        RAW_URL="$1"
+        URL_ARGS_GIVEN=1
+        shift
+        case "${1:-}" in
+            "") ;;
+            http://*|https://*)
+                INSTALLER_URL="$1"
+                shift
+                ;;
+            *)
+                echo "Ошибка: ветка указывается в URL, а не отдельным аргументом"
+                echo "Пример: z2r https://raw.githubusercontent.com/<владелец>/<репо>/<ветка> [URL загрузчика]"
+                exit 1
+                ;;
+        esac
+        ;;
+esac
+
+RAW_URL=$(printf '%s' "$RAW_URL" | sed 's#/\+$##')
+case "$RAW_URL" in
+    ""|*[[:space:]]*)
+        echo "Ошибка: некорректный URL"
+        exit 1
+        ;;
+esac
+case "$RAW_URL" in
+    https://raw.githubusercontent.com/*/*)
+        case "$RAW_URL" in
+            https://raw.githubusercontent.com/*/*/*) ;;
+            *)
+                echo "Ошибка: в URL не указана ветка: $RAW_URL"
+                echo "Пример: z2r https://raw.githubusercontent.com/<владелец>/<репо>/<ветка> [URL загрузчика]"
+                [ "$URL_ARGS_GIVEN" -eq 1 ] || echo "URL взят из $Z2R_CONF, сброс: z2r default"
+                exit 1
+                ;;
+        esac
+        ;;
+esac
+case "$RAW_URL" in
+    https://raw.githubusercontent.com/*/*/*)
+        BRANCH=${RAW_URL#https://raw.githubusercontent.com/}
+        BRANCH=${BRANCH#*/}; BRANCH=${BRANCH#*/} ;;
+    *) BRANCH=${RAW_URL##*/} ;;
+esac
+
+derive_repo_endpoints
+if [ "$URL_ARGS_GIVEN" -eq 1 ]; then
+    echo "Репозиторий: $RAW_URL (ветка: $BRANCH)"
+    echo "Загрузчик: $INSTALLER_DOWNLOAD_URL"
+fi
+[ "$RAW_URL" = "$DEFAULT_RAW_URL" ] || echo "Кастомный репозиторий: $RAW_URL (ветка: $BRANCH), загрузчик: $INSTALLER_DOWNLOAD_URL"
+
+# Определение пути для команды z2r
+BIN_PATH="${Z2R_BIN_PATH:-}"
+if [ -z "$BIN_PATH" ]; then
+    existing_z2r=$(command -v z2r 2>/dev/null || true)
+    if [ -n "$existing_z2r" ] && [ -f "$existing_z2r" ] && [ "${existing_z2r#/}" != "$existing_z2r" ]; then
+        BIN_PATH="$existing_z2r"
+    elif [ -d /opt/bin ]; then
+        BIN_PATH="/opt/bin/z2r"
+    elif [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
+        BIN_PATH="/usr/local/bin/z2r"
+    elif [ -d /usr/bin ] && [ -w /usr/bin ]; then
+        BIN_PATH="/usr/bin/z2r"
+    else
+        echo "Ошибка: не найдено подходящее место для установки"
+        exit 1
+    fi
+fi
+
+resolve_launcher_path() {
+    readlink -f "$1" 2>/dev/null || printf '%s\n' "$1"
+}
+
+bash_launcher_owned() (
+    signature=$(printf '#!/bin/sh\n# Z2R_BASH_LAUNCHER')
+    [ -f "$1" ] && [ ! -L "$1" ] &&
+        [ "$(head -c "${#signature}" "$1" 2>/dev/null | LC_ALL=C grep -Fx '# Z2R_BASH_LAUNCHER')" = '# Z2R_BASH_LAUNCHER' ]
+)
+
+old_tui_wrapper() {
+    [ -f "$1" ] && [ ! -L "$1" ] && printf '%s\n' '#!/bin/sh' 'case "${1:-}" in' \
+        '  --tui) exec bash /opt/z2r.sh "$@" ;;' '  *) exec z2r "$@" ;;' 'esac' |
+        cmp -s "$1" -
+}
+
+replace_launcher() (
+    [ ! -d "$2" ] || exit 1
+    temp=$(mktemp "${2}.XXXXXX") || exit 1
+    trap 'rm -f "$temp"' EXIT
+    cp "$1" "$temp" && chmod 755 "$temp" && mv -f "$temp" "$2"
+)
+
+install_launcher() {
+    PRIMARY_PATH="${BIN_PATH%/*}/zator"
+    [ "$PRIMARY_PATH" != "$BIN_PATH" ] && [ ! -d "$BIN_PATH" ] || return 1
+    found_zator=$(command -v zator 2>/dev/null || true)
+    # Zator GO и другие чужие команды не заменяем и не перекрываем в PATH.
+    if { { [ -e "$PRIMARY_PATH" ] || [ -L "$PRIMARY_PATH" ]; } &&
+            ! bash_launcher_owned "$PRIMARY_PATH" && ! old_tui_wrapper "$PRIMARY_PATH"; } ||
+        { [ -n "$found_zator" ] && [ "$(resolve_launcher_path "$found_zator")" != "$(resolve_launcher_path "$PRIMARY_PATH")" ]; }; then
+        echo "ℹ Имя zator занято другой программой. Для Bash Zator используйте z2r." >&2
+        PRIMARY_PATH=$BIN_PATH
+    fi
+    if ! cmp -s "$SCRIPT_PATH" "$PRIMARY_PATH" || [ ! -x "$PRIMARY_PATH" ] || [ -L "$PRIMARY_PATH" ]; then
+        replace_launcher "$SCRIPT_PATH" "$PRIMARY_PATH" || return 1
+    fi
+    if [ "$PRIMARY_PATH" != "$BIN_PATH" ] &&
+        { [ ! -L "$BIN_PATH" ] || [ "$(readlink "$BIN_PATH")" != zator ]; }; then
+        (
+            tempdir=$(mktemp -d "${BIN_PATH}.XXXXXX") || exit 1
+            trap 'rm -rf "$tempdir"' EXIT
+            ln -s zator "$tempdir/z2r" && mv -f "$tempdir/z2r" "$BIN_PATH"
+        ) || return 1
+    fi
+}
+
+SCRIPT_PATH=$(resolve_launcher_path "$0")
+if [ "${Z2R_LAUNCHER_INSTALL_ONLY:-0}" = 1 ]; then
+    install_launcher || exit 1
+    exit 0
+fi
+
+# Офлайн-бандл сохраняет локальный запуск, ручные команды не меняются.
+if [ "$LAUNCHER_ARGC" = 0 ] && [ -f "$INSTALL_DIR/z2r.sh" ]; then
+    case "$(sed -n 's/^TRACKING=//p' "$DEPLOY_VERSION_FILE" 2>/dev/null)" in
+        offline-*|\"offline-*\")
+            [ "${Z2R_NO_EXEC:-0}" != 1 ] || exit 0
+            cd "$INSTALL_DIR" || exit 1
+            export Z2R_OFFLINE=1 Z2R_CONF
+            exec bash ./z2r.sh
+            ;;
+    esac
+fi
+
+# Проверка прав root для стандартных систем
+[ "$(id -u 2>/dev/null)" != "0" ] && [ ! -d /opt/bin ] && [ ! -d /jffs/scripts ] && {
+    echo "Возможно скрипт запущен без прав root (sudo)"
+}
+
+# Проверка wget или curl
+if which curl >/dev/null 2>&1; then
+    DL_CMD="curl -sSf -L -o"
+    DL_TIMEOUT="--max-time 10"
+elif which wget >/dev/null 2>&1; then
+    DL_CMD="wget -q -O"
+    DL_TIMEOUT="-T 10"
+else
+    echo "Ошибка: wget или curl не найдены"
+    exit 1
+fi
+
+download_url() {
+    # Третий аргумент нужен для curl --resolve. wget его не получает:
+    # старые сборки wget на роутерах не поддерживают аналогичный режим.
+    extra_args="${3:-}"
+    if which curl >/dev/null 2>&1; then
+        curl -sSf -L -o "$1" $DL_TIMEOUT $extra_args "$2" 2>/dev/null
+        return $?
+    fi
+    wget -q -O "$1" $DL_TIMEOUT "$2" 2>/dev/null
+}
+
+api_url() {
+    if [ -n "$1" ]; then
+        printf '%s/%s?ref=%s' "$API_BASE_URL" "$1" "$BRANCH"
+    else
+        printf '%s?ref=%s' "$API_BASE_URL" "$BRANCH"
+    fi
+}
+
+sha_cache_key() {
+    printf '%s' "$1" | tr '/ ' '__'
+}
+
+get_cached_sha() {
+    key=$(sha_cache_key "$1")
+    [ -f "${SHA_CACHE_DIR}/${key}" ] && sed -n '1p' "${SHA_CACHE_DIR}/${key}"
+}
+
+set_cached_sha() {
+    rel="$1"
+    sha="$2"
+    [ -z "$sha" ] && return 0
+    mkdir -p "$SHA_CACHE_DIR"
+    key=$(sha_cache_key "$rel")
+    printf '%s\n' "$sha" > "${SHA_CACHE_DIR}/${key}"
+}
+
+file_git_blob_sha() {
+    file="$1"
+    which sha1sum >/dev/null 2>&1 || return 1
+    [ -f "$file" ] || return 1
+    size=$(wc -c < "$file" 2>/dev/null | tr -d ' ')
+    [ -n "$size" ] || return 1
+    (printf 'blob %s\0' "$size"; cat "$file") | sha1sum | awk '{print $1}'
+}
+
+# Сверяет скачанный файл с SHA из манифеста GitHub: ловит битые/HTML-ответы.
+# Без известного SHA или без sha1sum проверка пропускается.
+verify_downloaded_sha() {
+    file="$1"
+    expected_sha="$2"
+    [ -n "$expected_sha" ] || return 0
+    which sha1sum >/dev/null 2>&1 || return 0
+    actual_sha=$(file_git_blob_sha "$file")
+    [ -n "$actual_sha" ] || return 0
+    [ "$actual_sha" = "$expected_sha" ] && return 0
+    echo "⚠ Контрольная сумма не совпала: $file"
+    return 1
+}
+
+json_sha_by_name() {
+    json_file="$1"
+    wanted_name="$2"
+    awk -v wanted="$wanted_name" '
+        /"name"[[:space:]]*:/ {
+            name=$0
+            sub(/^.*"name"[[:space:]]*:[[:space:]]*"/, "", name)
+            sub(/".*$/, "", name)
+            hit=(name == wanted)
+        }
+        hit && /"sha"[[:space:]]*:/ {
+            sha=$0
+            sub(/^.*"sha"[[:space:]]*:[[:space:]]*"/, "", sha)
+            sub(/".*$/, "", sha)
+            print sha
+            exit
+        }
+    ' "$json_file" 2>/dev/null
+}
+
+check_local_dns() {
+    which curl >/dev/null 2>&1 || return 1
+    
+    echo "Проверка локального DNS для raw.githubusercontent.com..."
+    
+    nslookup_output=$(nslookup raw.githubusercontent.com 2>/dev/null || true)
+
+    local_ips=$(echo "$nslookup_output" | grep -iE 'Address[[:space:]]*([0-9]+)?:' | grep -v 'Server:' | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | grep -v '^127\.' || true)
+    
+    local_ips=$(echo "$local_ips" | sort -u | tr '\n' ' ')
+    
+    if [ -z "$local_ips" ]; then
+        echo "Локальный DNS не вернул IP адресов."
+        return 1
+    fi
+    
+    ip_count=$(echo "$local_ips" | wc -w | tr -d ' ')
+    
+    echo "Локальный DNS вернул $ip_count адрес(ов): $local_ips"
+    
+
+    if [ "$ip_count" = "1" ]; then
+        single_ip=$(echo "$local_ips" | tr -d ' ')
+        echo "Обнаружен единственный IP: $single_ip. Проверяю доступность..."
+        
+        if curl -sS --connect-timeout 5 -m 8 -o /dev/null --resolve "raw.githubusercontent.com:443:$single_ip" "https://raw.githubusercontent.com/" >/dev/null 2>&1; then
+    
+            RAW_DL_EXTRA_ARGS="--resolve raw.githubusercontent.com:443:$single_ip --resolve raw.githubusercontent.com:80:$single_ip"
+            echo "✓ raw.githubusercontent.com доступен через локальный DNS (IP: $single_ip)"
+            return 0
+        else
+            echo "IP $single_ip недоступен через curl --resolve"
+            return 1
+        fi
+    fi
+    
+    echo "Несколько IP адресов, требуется проверка через Google DoH"
+    return 1
+}
+
+# Скачивает и запускает скрипт gh_fix.sh для исправления проблем с GitHub
+# Параметры: $1 - рабочий IP, $2 - количество рабочих адресов, $3 - общее количество адресов
+run_gh_fix() (
+    which bash >/dev/null 2>&1 || {
+        echo "Ошибка: bash не найден. Скрипт gh_fix.sh требует bash."
+        return 1
+    }
+    
+    gh_fix_url="https://raw.githubusercontent.com/MarkinAlexander/custom-scripts/main/gh_fix.sh"
+    gh_fix_tmp="/tmp/gh_fix_$$"
+    working_ip="$1"
+    good_count="$2"
+    total_count="$3"
+    
+    echo ""
+    echo "⚠ Обнаружены проблемы с доступностью raw.githubusercontent.com"
+    echo "  Доступно $good_count из $total_count адресов"
+    echo ""
+    echo "Есть решение: скрипт gh_fix.sh может исправить ситуацию"
+    echo "  - Скачает и предложит выбрать рабочие IP GitHub"
+    echo "  - На Keenetic: настроит DNS через CLI"
+    echo "  - На Linux/OpenWrt: пропишет в /etc/hosts"
+    echo ""
+    echo "Введите 1 для скачивания и запуска gh_fix.sh"
+    echo "Введите 0 для пропуска и продолжения с текущими настройками"
+    echo ""
+    printf "Ваш выбор: "
+    
+    read -r choice < /dev/tty 2>/dev/null || choice=""
+    
+    if [ "$choice" = "0" ] || [ -z "$choice" ]; then
+        echo "Пропускаю gh_fix.sh, продолжаю работу..."
+        return 0
+    fi
+    
+    if [ "$choice" != "1" ]; then
+        echo "Неверный выбор. Пропускаю gh_fix.sh, продолжаю работу..."
+        return 0
+    fi
+    
+    echo ""
+    echo "Скачиваю gh_fix.sh..."
+    
+    # Скачиваем используя рабочий IP
+    resolve_args=""
+    if [ -n "$working_ip" ]; then
+        resolve_args="--resolve raw.githubusercontent.com:443:$working_ip --resolve raw.githubusercontent.com:80:$working_ip"
+    fi
+    
+    if curl -sS -L -o "$gh_fix_tmp" --max-time 30 $resolve_args "$gh_fix_url" 2>/dev/null; then
+        chmod +x "$gh_fix_tmp"
+        echo "✓ Скрипт скачан, запускаю..."
+        echo ""
+        bash "$gh_fix_tmp" < /dev/tty
+        exit_code=$?
+        rm -f "$gh_fix_tmp"
+        echo ""
+        if [ $exit_code -eq 0 ]; then
+            echo "✓ Скрипт gh_fix.sh завершен успешно"
+            echo "  После изменения настроек может потребоваться перезапуск скрипта"
+        else
+            echo "⚠ Скрипт gh_fix.sh завершился с кодом $exit_code"
+        fi
+        return 0
+    else
+        echo "✗ Не удалось скачать gh_fix.sh"
+        rm -f "$gh_fix_tmp"
+        return 1
+    fi
+)
+
+# Проверяем IP raw.githubusercontent.com через DoH и выбираем первый доступный.
+# Важно: проверка идет через curl --resolve к исходному hostname, поэтому
+# сертификат проверяется как обычно. -k/--insecure здесь намеренно не нужен.
+prepare_raw_github_resolve() {
+    doh_response=""
+    all_ips=""
+    ip=""
+    tmp_good="/tmp/z2r_raw_good_ips_$$"
+    probe_url="https://raw.githubusercontent.com/"
+
+    [ -z "$RAW_DL_EXTRA_ARGS" ] || return 0
+    which curl >/dev/null 2>&1 || return 0
+
+    echo "Проверка доступности raw.githubusercontent.com через Google DoH..."
+    doh_response=$(curl -fsSL --max-time 5 "https://dns.google/resolve?name=raw.githubusercontent.com&type=A" 2>/dev/null || true)
+    all_ips=$(echo "$doh_response" | grep -oE '"data":[[:space:]]*"([0-9]{1,3}\.){3}[0-9]{1,3}"' | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' || true)
+
+    if [ -z "$all_ips" ]; then
+        echo "Не удалось получить IP через DoH. Использую стандартный DNS."
+        return 0
+    fi
+
+    # Проверяем IP параллельно, чтобы не задерживать запуск на плохих адресах.
+    rm -f "$tmp_good"
+    for ip in $all_ips; do
+        (
+            if curl -sS --connect-timeout 5 -m 8 -o /dev/null --resolve "raw.githubusercontent.com:443:$ip" "$probe_url" >/dev/null 2>&1; then
+                echo "$ip" >> "$tmp_good"
+            fi
+        ) &
+    done
+    wait
+
+
+    total_count=$(echo "$all_ips" | wc -w | tr -d ' ')
+    if [ -f "$tmp_good" ]; then
+        good_count=$(wc -l < "$tmp_good" | tr -d ' ')
+    else
+        good_count=0
+    fi
+    ip=$(sed -n '1p' "$tmp_good" 2>/dev/null || true)
+    rm -f "$tmp_good"
+
+    if [ "$good_count" -eq "$total_count" ] && [ "$good_count" -gt 0 ]; then
+        echo "✓ Все $good_count адрес(ов) raw.githubusercontent.com доступны через Google DoH"
+    elif [ -n "$ip" ]; then
+        RAW_DL_EXTRA_ARGS="--resolve raw.githubusercontent.com:443:$ip --resolve raw.githubusercontent.com:80:$ip"
+        echo "raw.githubusercontent.com: доступно $good_count из $total_count адресов, использую IP $ip"
+        
+        # Предлагаем запустить gh_fix.sh если не все адреса рабочие
+        if [ "$good_count" -lt "$total_count" ]; then
+            run_gh_fix "$ip" "$good_count" "$total_count"
+        fi
+    else
+        echo "Не найден доступный IP raw.githubusercontent.com."
+    fi
+}
+
+download_project_file() {
+    dest="$1"
+    rel="$2"
+    remote_sha="$3"
+    tmp="${STAGE_DIR}/tmp/$(sha_cache_key "$rel").$$"
+    stage_dest="${STAGE_DIR}/files/${dest#/}"
+    stage_meta="${STAGE_DIR}/meta/$(sha_cache_key "$rel")"
+
+    if [ -n "$remote_sha" ] && [ -f "$dest" ]; then
+        cached_sha=$(get_cached_sha "$rel")
+        if [ "$cached_sha" = "$remote_sha" ]; then
+            echo "Без изменений: $rel"
+            return 0
+        fi
+        local_sha=$(file_git_blob_sha "$dest")
+        if [ "$local_sha" = "$remote_sha" ]; then
+            set_cached_sha "$rel" "$remote_sha"
+            echo "Без изменений: $rel"
+            return 0
+        fi
+    fi
+
+    mkdir -p "$STAGE_DIR/tmp" "$(dirname "$stage_dest")" "$STAGE_DIR/meta"
+    rm -f "$tmp"
+    # Для GitHub raw передаем RAW_DL_EXTRA_ARGS, если DoH-проверка нашла рабочий IP.
+    if download_url "$tmp" "$RAW_URL/$rel" "$RAW_DL_EXTRA_ARGS" && verify_downloaded_sha "$tmp" "$remote_sha"; then
+        if [ -f "$dest" ] && cmp "$dest" "$tmp" >/dev/null 2>&1; then
+            rm -f "$tmp"
+            set_cached_sha "$rel" "$remote_sha"
+        else
+            mv -f "$tmp" "$stage_dest"
+            {
+                printf '%s\n' "$dest"
+                printf '%s\n' "$rel"
+                printf '%s\n' "$remote_sha"
+            } > "$stage_meta"
+        fi
+        return 0
+    fi
+    rm -f "$tmp"
+    rm -f "$tmp"
+    echo "Не удалось скачать $rel"
+    return 1
+}
+
+apply_staged_updates() {
+    [ -d "$STAGE_DIR/meta" ] || return 0
+
+    for stage_meta in "$STAGE_DIR"/meta/*; do
+        [ -f "$stage_meta" ] || continue
+        dest=$(sed -n '1p' "$stage_meta")
+        rel=$(sed -n '2p' "$stage_meta")
+        remote_sha=$(sed -n '3p' "$stage_meta")
+        stage_dest="${STAGE_DIR}/files/${dest#/}"
+
+        [ -f "$stage_dest" ] || return 1
+        mkdir -p "$(dirname "$dest")"
+        mv -f "$stage_dest" "$dest" || return 1
+        set_cached_sha "$rel" "$remote_sha"
+    done
+
+    return 0
+}
+
+download_installer() {
+    if download_url "$1" "$INSTALLER_DOWNLOAD_URL" "$RAW_DL_EXTRA_ARGS" &&
+        bash_launcher_owned "$1" && sh -n "$1"; then
+        return 0
+    fi
+    return 1
+}
+
+# --- Развёртывание из tar-релизов ---
+
+free_kb() {
+    df -Pk "$1" 2>/dev/null | awk 'NR==2 {print $4}'
+}
+
+read_env_value() {
+    [ -f "$1" ] || return 1
+    env_line=$(grep "^$2=" "$1" 2>/dev/null | head -n 1)
+    env_line=${env_line#*=}
+    env_line=${env_line#\"}
+    printf '%s' "${env_line%\"}"
+}
+
+zator_installed() {
+    [ -f "$ZATOR_ROOT/z2r_lib/config.sh" ] || [ -f "$DEPLOY_VERSION_FILE" ]
+}
+
+webui_installed() {
+    [ -e "$ZATOR_ROOT/webui/run-webui.sh" ]
+}
+
+fetch_url() {
+    # $1 dest, $2 url, $3 таймаут (сек); пиннинг raw-хоста тут не нужен
+    if which curl >/dev/null 2>&1; then
+        curl -fsS -L -o "$1" --max-time "${3:-60}" "$2" 2>/dev/null
+        return $?
+    fi
+    wget -q -O "$1" -T "${3:-60}" "$2" 2>/dev/null
+}
+
+latest_json_str() {
+    sed -n "s/^.*\"$1\": *\"\([^\"]*\)\".*$/\1/p" "$LATEST_JSON" 2>/dev/null | head -n 1
+}
+
+latest_asset_field() {
+    # $1 вариант (core|webui|full), $2 поле ассета (size|sha256|unpackedSize)
+    awk -v v="\"$1\":" 'index($0, v) > 0 { inb = 1; next } inb && index($0, "}") > 0 { exit } inb { print }' "$LATEST_JSON" 2>/dev/null \
+        | sed -n "s/^.*\"$2\": *\"\([^\"]*\)\".*$/\1/p" | head -n 1
+    awk -v v="\"$1\":" 'index($0, v) > 0 { inb = 1; next } inb && index($0, "}") > 0 { exit } inb { print }' "$LATEST_JSON" 2>/dev/null \
+        | sed -n "s/^.*\"$2\": *\([0-9][0-9]*\).*$/\1/p" | head -n 1
+}
+
+write_latest_env() {
+    # файл-флаг для меню z2r и Web-панели: какая сборка на сервере
+    mkdir -p "$ZATOR_ROOT/extra_strats/cache/deploy" 2>/dev/null || return 0
+    latest_env="$ZATOR_ROOT/extra_strats/cache/deploy/latest.env"
+    {
+        printf 'LATEST_RELEASE="%s"\n' "$(latest_json_str release)"
+        printf 'LATEST_BUILD_DATE="%s"\n' "$(latest_json_str buildDate)"
+        printf 'LATEST_ZATOR_DATE="%s"\n' "$(latest_json_str zatorDate)"
+        printf 'LATEST_WEBUI_DATE="%s"\n' "$(latest_json_str webuiDate)"
+        printf 'LATEST_ZATOR_SHA="%s"\n' "$(latest_json_str zatorSha)"
+        printf 'LATEST_WEBUI_SHA="%s"\n' "$(latest_json_str webuiSha)"
+        printf 'LATEST_CHECKED_AT="%s"\n' "$(date -u '+%Y-%m-%d %H:%M' 2>/dev/null)"
+    } > "${latest_env}.tmp.$$" 2>/dev/null && mv -f "${latest_env}.tmp.$$" "$latest_env" 2>/dev/null
+    return 0
+}
+
+# --- Каналы релизов: стабильный и бета ---
+
+# Бета-признак — "beta" в имени релиза или тега в любом регистре. Флагом
+# prerelease на GitHub не пользуемся: движущийся релиз latest помечен им
+# всегда, а ошибочно опубликованная бета — как раз нет.
+release_is_beta() {
+    case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+        *beta*) return 0 ;;
+    esac
+    return 1
+}
+
+releases_list_url() {
+    # список релизов запрашиваем через API репозитория из RAW_URL.
+    if [ -n "$RELEASES_API_OVERRIDE" ]; then
+        printf '%s' "$RELEASES_API_OVERRIDE"
+        return 0
+    fi
+    case "$RELEASES_BASE" in
+        https://github.com/*/releases/download)
+            rlu_path="${RELEASES_BASE#https://github.com/}"
+            printf 'https://api.github.com/repos/%s/releases?per_page=20' "${rlu_path%/releases/download}"
+            return 0
+            ;;
+    esac
+    [ -n "$repo_owner" ] && [ -n "$repo_name" ] || return 1
+    printf 'https://api.github.com/repos/%s/%s/releases?per_page=20' "$repo_owner" "$repo_name"
+}
+
+# Теги-кандидаты в свежие стабильные релизы (без "beta", кроме движущегося
+# latest), от свежих к старым. Пусто и rc=1 — список релизов недоступен.
+stable_tag_candidates() {
+    stc_tmp="/tmp/z2r_releases_$$.json"
+    rm -f "$stc_tmp"
+    if ! stc_url=$(releases_list_url) || ! fetch_url "$stc_tmp" "$stc_url" 20; then
+        rm -f "$stc_tmp"
+        return 1
+    fi
+    awk '/"tag_name"/ { tag = $0; sub(/.*"tag_name": *"/, "", tag); sub(/".*/, "", tag); print tag }' "$stc_tmp" 2>/dev/null \
+        | while IFS= read -r stc_tag; do
+            [ -n "$stc_tag" ] || continue
+            [ "$stc_tag" = "latest" ] && continue
+            release_is_beta "$stc_tag" || printf '%s\n' "$stc_tag"
+          done
+    rm -f "$stc_tmp"
+    return 0
+}
+
+# Заполняет LATEST_JSON и RESOLVED_TAG релиза канала обновления. Обычный
+# случай — движущийся тег latest. Когда тот оказался бетой, стабильному
+# каналу подставляется свежий номерной релиз без "beta" (RESOLVED_TAG пуст,
+# если списка релизов нет). rc=1 — сервер обновлений недоступен.
+resolve_update_release() {
+    RESOLVED_TAG=""
+    LATEST_IS_BETA=0
+    rm -f "$LATEST_JSON"
+    if ! fetch_url "$LATEST_JSON" "$RELEASES_BASE/latest/latest.json" 20; then
+        echo "⚠ Не достучались до сервера обновлений."
+        return 1
+    fi
+    rur_release=$(latest_json_str release)
+    if ! release_is_beta "$rur_release"; then
+        RESOLVED_TAG=latest
+        return 0
+    fi
+    LATEST_IS_BETA=1
+    echo "⚠ Последняя сборка — бета ($rur_release)."
+    if [ "$BETA_ALLOWED" = 1 ]; then
+        echo "ℹ Бета разрешена (--beta или CHANNEL=beta в конфиге): ставлю её."
+        RESOLVED_TAG=latest
+        return 0
+    fi
+    rur_tries=0
+    for rur_tag in $(stable_tag_candidates); do
+        rur_tries=$((rur_tries + 1))
+        [ "$rur_tries" -le 5 ] || break
+        if fetch_url "$LATEST_JSON" "$RELEASES_BASE/$rur_tag/latest.json" 20; then
+            echo "ℹ Автообновление ставит только стабильные релизы: свежий стабильный $rur_tag."
+            echo "  Бета ставится явно: z2r update --beta."
+            RESOLVED_TAG="$rur_tag"
+            return 0
+        fi
+    done
+    echo "⚠ Свежий стабильный релиз не найден: список релизов недоступен."
+    echo "  Бету можно поставить явно: z2r update --beta"
+    return 0
+}
+
+# Установка свежего релиза канала через номерной тег не должна закреплять
+# версию: TRACKING возвращается на latest, чтобы автообновление продолжало
+# работать (deploy.sh пишет в version.env TRACKING=<тег>).
+unpin_tracking_latest() {
+    [ -f "$DEPLOY_VERSION_FILE" ] || return 0
+    utl_now=$(read_env_value "$DEPLOY_VERSION_FILE" TRACKING)
+    [ "$utl_now" = "latest" ] && return 0
+    if sed -i 's/^TRACKING=.*/TRACKING="latest"/' "$DEPLOY_VERSION_FILE" 2>/dev/null; then
+        echo "ℹ Автообновление следит за релизами (TRACKING=latest)."
+    fi
+}
+
+check_updates() {
+    UPDATE_ZATOR=0
+    UPDATE_WEBUI=0
+    if ! resolve_update_release; then
+        return 1
+    fi
+    if [ "$LATEST_IS_BETA" = 1 ] && [ -z "$RESOLVED_TAG" ]; then
+        # бета на вершине, свежий стабильный не найден: ставить бету нельзя,
+        # сравнивать не с чем — автообновление пропускается
+        return 0
+    fi
+    lz_sha=$(latest_json_str zatorSha)
+    lw_sha=$(latest_json_str webuiSha)
+    z_sha=$(read_env_value "$DEPLOY_VERSION_FILE" ZATOR_SHA)
+    w_sha=$(read_env_value "$DEPLOY_VERSION_FILE" WEBUI_SHA)
+    [ -n "$z_sha" ] && [ -n "$lz_sha" ] && [ "$z_sha" != "$lz_sha" ] && UPDATE_ZATOR=1
+    # без установленной панели обновлять нечего: WEBUI_SHA есть в version.env
+    # даже на core-установках (общая сборка)
+    webui_installed && [ -n "$w_sha" ] && [ -n "$lw_sha" ] && [ "$w_sha" != "$lw_sha" ] && UPDATE_WEBUI=1
+    write_latest_env
+    if [ "$UPDATE_ZATOR" = 1 ] || [ "$UPDATE_WEBUI" = 1 ]; then
+        update_note="⬆ Есть обновление:"
+        [ "$UPDATE_ZATOR" = 1 ] && update_note="$update_note zator от $(latest_json_str zatorDate)"
+        [ "$UPDATE_WEBUI" = 1 ] && update_note="$update_note, Web-панель от $(latest_json_str webuiDate)"
+        echo "$update_note"
+    elif [ -f "$DEPLOY_VERSION_FILE" ] && [ -z "$z_sha" ] && [ -n "$lz_sha" ]; then
+        # версия релиза не помечена: сверка невозможна, обычное обновление
+        # молчит — лечится принудительной переустановкой
+        echo "ℹ Установленная версия не определена (нет ZATOR_SHA в version.env)."
+        echo "  Переустановить свежий релиз: z2r update --force"
+    else
+        echo "✓ Обновлений нет (релиз $(latest_json_str release))."
+    fi
+    return 0
+}
+
+verify_archive() {
+    # $1 файл, $2 ожидаемый sha256 (может быть пустым); od есть не везде (OpenWrt),
+    # gzip -t сам ловит и HTML-страницы ошибок, и битые архивы
+    gzip -t "$1" 2>/dev/null || { echo "✗ Файл не является gzip-архивом или повреждён: $1"; return 1; }
+    if [ -n "$2" ] && which sha256sum >/dev/null 2>&1; then
+        va_actual=$(sha256sum "$1" 2>/dev/null | awk '{print $1}')
+        [ "$va_actual" = "$2" ] || { echo "✗ Контрольная сумма архива не совпала"; return 1; }
+    fi
+    return 0
+}
+
+have_deploy_sh() {
+    [ -f "$ZATOR_ROOT/z2r_lib/deploy.sh" ] && which bash >/dev/null 2>&1
+}
+
+run_deploy_sh() {
+    # $1 url архива, $2 вариант, $3 tag; вывод и проверки делает deploy.sh.
+    # Корни обязательны в env: standalone deploy.sh иначе уходит в /opt по умолчанию.
+    ZATOR_ROOT="$ZATOR_ROOT" \
+    ZAPRET2_ROOT="${Z2R_ZAPRET2_ROOT:-/opt/zapret2}" \
+    Z2R_SCRIPT_DEST="$INSTALL_DIR/z2r.sh" \
+    Z2R_RELEASES_BASE="$RELEASES_BASE" \
+        bash "$ZATOR_ROOT/z2r_lib/deploy.sh" from-tar "$1" "$2" "$3"
+}
+
+launcher_variant() {
+    if [ -n "$DEPLOY_VARIANT_ARG" ]; then
+        printf '%s' "$DEPLOY_VARIANT_ARG"
+    elif [ -n "$DEPLOY_VARIANT" ]; then
+        printf '%s' "$DEPLOY_VARIANT"
+    elif webui_installed; then
+        printf full
+    else
+        printf core
+    fi
+}
+
+bootstrap_deploy_sh() {
+    # $1 файл архива: вытаскиваем единственный lib/deploy.sh — дальше
+    # развёртывание целиком делает он (staging A/B/C, манифест, version.env).
+    # deploy.sh — bash: на платформах без предустановленного bash ставим его.
+    ensure_bash || { echo "✗ lib/deploy.sh требует bash, установить не удалось"; return 1; }
+    bds_stage="/tmp/z2r_boot_$$"
+    rm -rf "$bds_stage"
+    mkdir -p "$bds_stage" || return 1
+    if ! tar -xzf "$1" -C "$bds_stage" z2r_lib/deploy.sh 2>/dev/null; then
+        rm -rf "$bds_stage"
+        echo "✗ В архиве нет z2r_lib/deploy.sh"
+        return 1
+    fi
+    mkdir -p "$ZATOR_ROOT/z2r_lib" || { rm -rf "$bds_stage"; return 1; }
+    mv -f "$bds_stage/z2r_lib/deploy.sh" "$ZATOR_ROOT/z2r_lib/deploy.sh" || { rm -rf "$bds_stage"; return 1; }
+    chmod 755 "$ZATOR_ROOT/z2r_lib/deploy.sh" 2>/dev/null
+    rm -rf "$bds_stage"
+    have_deploy_sh
+}
+
+run_bootstrap_deploy() {
+    # $1 локальный файл архива, $2 вариант, $3 tag: вывод, выбор режима по
+    # месту и установку целиком делает lib/deploy.sh.
+    ZATOR_ROOT="$ZATOR_ROOT"     ZAPRET2_ROOT="${Z2R_ZAPRET2_ROOT:-/opt/zapret2}"     Z2R_SCRIPT_DEST="$INSTALL_DIR/z2r.sh"     Z2R_RELEASES_BASE="$RELEASES_BASE"         bash "$ZATOR_ROOT/z2r_lib/deploy.sh" from-tar "$1" "$2" "${3:-latest}"
+}
+
+# download_release_archive variant tag -> файл в /tmp, echo путь; пусто = сбой
+download_release_archive() {
+    dra_variant="$1"
+    dra_tag="${2:-latest}"
+    dra_arch="/tmp/z2r_deploy_$$.tar.gz"
+    if ! fetch_url "$dra_arch" "$RELEASES_BASE/$dra_tag/zator-$dra_variant.tar.gz" 300; then
+        rm -f "$dra_arch"
+        return 1
+    fi
+    if ! verify_archive "$dra_arch" "$(latest_asset_field "$dra_variant" sha256 2>/dev/null)"; then
+        rm -f "$dra_arch"
+        return 1
+    fi
+    printf '%s' "$dra_arch"
+}
+
+deploy_version() {
+    # $1 номер релиза: установка конкретной версии и закрепление (пин)
+    if release_is_beta "$1"; then
+        echo "ℹ Внимание: релиз $1 — бета."
+    fi
+    echo "=== Установка релиза $1 ==="
+    if have_deploy_sh; then
+        if run_deploy_sh "$RELEASES_BASE/$1/zator-$(launcher_variant).tar.gz" "$(launcher_variant)" "$1"; then
+            echo "ℹ Версия закреплена ($1): автообновление выключено, обновления вручную (z2r update или п.5 меню)."
+            return 0
+        fi
+        echo "⚠ lib/deploy.sh не справился, пробую bootstrap из архива"
+    fi
+    rm -f "$LATEST_JSON"
+    if ! fetch_url "$LATEST_JSON" "$RELEASES_BASE/$1/latest.json" 20; then
+        echo "✗ Релиз $1 не найден."
+        return 1
+    fi
+    dv_arch=$(download_release_archive "$(launcher_variant)" "$1") || return 1
+    if bootstrap_deploy_sh "$dv_arch" && run_bootstrap_deploy "$dv_arch" "$(launcher_variant)" "$1"; then
+        rm -f "$dv_arch"
+        sed -i "s/^TRACKING=.*/TRACKING=\"$1\"/" "$DEPLOY_VERSION_FILE" 2>/dev/null
+        echo "ℹ Версия закреплена ($1): автообновление выключено, обновления вручную (z2r update или п.5 меню)."
+        return 0
+    fi
+    rm -f "$dv_arch"
+    return 1
+}
+
+deploy_local_tar() {
+    # $1 путь к локальному архиву
+    if [ ! -f "$1" ]; then
+        echo "✗ Файл не найден: $1"
+        return 1
+    fi
+    echo "=== Развёртывание из локального архива $1 ==="
+    if have_deploy_sh; then
+        run_deploy_sh "$1" "" ""
+        return $?
+    fi
+    verify_archive "$1" "" || return 1
+    bootstrap_deploy_sh "$1" || return 1
+    run_bootstrap_deploy "$1" "$(launcher_variant)" ""
+}
+
+auto_tar_update() {
+    # тег релиза выбрал resolve_update_release (check_updates): движущийся
+    # latest или свежий стабильный номерной, когда latest — бета
+    if [ -z "$RESOLVED_TAG" ]; then
+        echo "✗ Свежий стабильный релиз не найден, бета без --beta не ставится."
+        return 1
+    fi
+    atu_tag="$RESOLVED_TAG"
+    # умный выбор варианта: устарел только webui и он установлен -> webui
+    if [ -n "$DEPLOY_VARIANT_ARG" ]; then
+        atu_variant="$DEPLOY_VARIANT_ARG"
+    elif [ -n "$DEPLOY_VARIANT" ]; then
+        atu_variant="$DEPLOY_VARIANT"
+    elif [ "$UPDATE_ZATOR" = 1 ]; then
+        webui_installed && atu_variant=full || atu_variant=core
+    elif webui_installed; then
+        atu_variant=webui
+    else
+        atu_variant=core
+    fi
+    echo "=== Обновление zator из релиза $atu_tag ($atu_variant) ==="
+    if have_deploy_sh; then
+        if run_deploy_sh "$RELEASES_BASE/$atu_tag/zator-$atu_variant.tar.gz" "$atu_variant" "$atu_tag"; then
+            unpin_tracking_latest
+            return 0
+        fi
+        echo "⚠ lib/deploy.sh не справился, пробую bootstrap lib/deploy.sh из архива"
+    fi
+    atu_arch=$(download_release_archive "$atu_variant" "$atu_tag") || return 1
+    bootstrap_deploy_sh "$atu_arch" || { rm -f "$atu_arch"; return 1; }
+    run_bootstrap_deploy "$atu_arch" "$atu_variant" "$atu_tag"
+    atu_rc=$?
+    rm -f "$atu_arch"
+    [ "$atu_rc" -eq 0 ] && unpin_tracking_latest
+    return $atu_rc
+}
+
+force_tar_update() {
+    # Принудительная установка свежего релиза канала (по умолчанию
+    # стабильного, с --beta — беты), без сравнения с установленной версией.
+    # Чинит состояния, в которых обычное обновление не срабатывает: нет
+    # version.env, версия релиза не помечена, закреплена старая, из файлов
+    # только web-панель. deploy.sh при установке core/full переписывает
+    # метки версии из version.env архива.
+    if ! resolve_update_release; then
+        return 1
+    fi
+    if [ -z "$RESOLVED_TAG" ]; then
+        echo "✗ Свежий стабильный релиз не найден, бета без --beta не ставится."
+        return 1
+    fi
+    ftu_variant="$(launcher_variant)"
+    echo "=== Принудительная установка релиза $(latest_json_str release) ($ftu_variant) ==="
+    if have_deploy_sh; then
+        if run_deploy_sh "$RELEASES_BASE/$RESOLVED_TAG/zator-$ftu_variant.tar.gz" "$ftu_variant" "$RESOLVED_TAG"; then
+            unpin_tracking_latest
+            return 0
+        fi
+        echo "⚠ lib/deploy.sh не справился, пробую bootstrap lib/deploy.sh из архива"
+    fi
+    ftu_arch=$(download_release_archive "$ftu_variant" "$RESOLVED_TAG") || return 1
+    bootstrap_deploy_sh "$ftu_arch" || { rm -f "$ftu_arch"; return 1; }
+    run_bootstrap_deploy "$ftu_arch" "$ftu_variant" "$RESOLVED_TAG"
+    ftu_rc=$?
+    rm -f "$ftu_arch"
+    [ "$ftu_rc" -eq 0 ] && unpin_tracking_latest
+    return $ftu_rc
+}
+
+migrate_tar_install() {
+    # старая пофайловая установка без version.env: первый tar-деплой поверх
+    # неё, пользовательские файлы защищены классом keep-if-exists
+    mgi_variant="$(launcher_variant)"
+    echo "Установка ведётся пофайлово из ветки. Перехожу на релизные архивы ($mgi_variant)..."
+    if ! resolve_update_release; then
+        echo "⚠ Сервер релизов недоступен."
+        return 1
+    fi
+    if [ -z "$RESOLVED_TAG" ]; then
+        echo "✗ Свежий стабильный релиз не найден (последняя сборка — бета)."
+        echo "  Поставить бету: z2r --beta"
+        return 1
+    fi
+    if have_deploy_sh; then
+        if run_deploy_sh "$RELEASES_BASE/$RESOLVED_TAG/zator-$mgi_variant.tar.gz" "$mgi_variant" "$RESOLVED_TAG"; then
+            unpin_tracking_latest
+            return 0
+        fi
+        echo "⚠ lib/deploy.sh не справился, пробую bootstrap lib/deploy.sh из архива"
+    fi
+    mgi_arch=$(download_release_archive "$mgi_variant" "$RESOLVED_TAG") || return 1
+    bootstrap_deploy_sh "$mgi_arch" || { rm -f "$mgi_arch"; return 1; }
+    run_bootstrap_deploy "$mgi_arch" "$mgi_variant" "$RESOLVED_TAG"
+    mgi_rc=$?
+    rm -f "$mgi_arch"
+    [ "$mgi_rc" -eq 0 ] && unpin_tracking_latest
+    return $mgi_rc
+}
+
+fresh_tar_install() {
+    # rc: 0 — установлено, 1 — сбой (можно фолбэк на raw), 2 — нельзя ставить (место)
+    echo "=== Установка zator с нуля ==="
+    if ! resolve_update_release; then
+        return 1
+    fi
+    if [ -z "$RESOLVED_TAG" ]; then
+        echo "✗ Свежий стабильный релиз не найден (последняя сборка — бета)."
+        echo "  Поставить бету: z2r --beta"
+        return 1
+    fi
+    ftv_full=$(latest_asset_field full size)
+    ftv_core=$(latest_asset_field core size)
+    ftv_full_mb=$(( (ftv_full + 1048575) / 1048576 ))
+    ftv_core_mb=$(( (ftv_core + 1048575) / 1048576 ))
+    if [ -n "$DEPLOY_VARIANT_ARG" ]; then
+        ftv_variant="$DEPLOY_VARIANT_ARG"
+    elif [ -n "$DEPLOY_VARIANT" ]; then
+        ftv_variant="$DEPLOY_VARIANT"
+    else
+        ftv_choice=2
+        if [ -c /dev/tty ]; then
+            echo ""
+            echo "Установить Web-панель управления?"
+            echo "  1 - да, с панелью (full, ~${ftv_full_mb} МБ)"
+            echo "  2 - нет, только ядро (core, ~${ftv_core_mb} МБ)"
+            printf "Ваш выбор [2]: "
+            read -r ftv_choice < /dev/tty 2>/dev/null || ftv_choice=2
+        else
+            echo "ℹ Без терминала — ставлю core (Web-панель можно добавить позже: п.14 меню)"
+        fi
+        case "$ftv_choice" in
+            1) ftv_variant=full ;;
+            *) ftv_variant=core ;;
+        esac
+    fi
+    ftv_size=$(latest_asset_field "$ftv_variant" size)
+    [ -n "$ftv_size" ] || { echo "✗ Нет данных о размере архива."; return 1; }
+    echo "Скачиваю zator-$ftv_variant.tar.gz (~$(( (ftv_size + 1048575) / 1048576 )) МБ)..."
+    ftv_arch=$(download_release_archive "$ftv_variant" "$RESOLVED_TAG") || return 1
+    bootstrap_deploy_sh "$ftv_arch" || { rm -f "$ftv_arch"; return 1; }
+    run_bootstrap_deploy "$ftv_arch" "$ftv_variant" "$RESOLVED_TAG"
+    ftv_rc=$?
+    rm -f "$ftv_arch"
+    [ "$ftv_rc" -eq 0 ] && unpin_tracking_latest
+    return $ftv_rc
+}
+
+verify_repo_branch() {
+    [ -n "$API_BASE_URL" ] || return 0
+    which curl >/dev/null 2>&1 || return 0
+    code=$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 8 $RAW_DL_EXTRA_ARGS "$RAW_URL/z2r.sh" 2>/dev/null)
+    case "$code" in
+        200) return 0 ;;
+        404)
+            echo "Ошибка: репозиторий или ветка не найдены: $RAW_URL"
+            echo "Укажите URL с существующей веткой или сбросьте настройки: z2r default"
+            exit 1
+            ;;
+        *) echo "⚠ Не удалось проверить ветку $BRANCH, продолжаю" ;;
+    esac
+    return 0
+}
+
+# Попытка обеспечить наличие bash на разных платформах
+ensure_bash() {
+    if which bash >/dev/null 2>&1; then
+        return 0
+    fi
+
+    echo "bash не найден, пробую установить..."
+
+    # OpenWrt / Entware (Keenetic, Merlin)
+    if which opkg >/dev/null 2>&1; then
+        opkg update >/dev/null 2>&1 || true
+        opkg install bash >/dev/null 2>&1 && return 0
+    fi
+
+    # OpenWrt 25
+    if which apk >/dev/null 2>&1; then
+        apk update >/dev/null 2>&1 || true
+        apk add bash >/dev/null 2>&1 && return 0
+    fi
+
+    # Debian / Ubuntu
+    if which apt-get >/dev/null 2>&1; then
+        apt-get update -y >/dev/null 2>&1 || true
+        apt-get install -y bash >/dev/null 2>&1 && return 0
+    fi
+
+    # Alpine
+    if which apk >/dev/null 2>&1; then
+        apk add --no-cache bash >/dev/null 2>&1 && return 0
+    fi
+
+    # RHEL/CentOS/Fedora
+    if which dnf >/dev/null 2>&1; then
+        dnf install -y bash >/dev/null 2>&1 && return 0
+    fi
+    if which yum >/dev/null 2>&1; then
+        yum install -y bash >/dev/null 2>&1 && return 0
+    fi
+
+    # Arch
+    if which pacman >/dev/null 2>&1; then
+        pacman -Sy --noconfirm bash >/dev/null 2>&1 && return 0
+    fi
+
+    return 1
+}
+
+cleanup_update_temps() {
+    rm -f "$TEMP_JSON" "$TEMP_ROOT_JSON" "$TEMP_ORCHESTRA_JSON" 2>/dev/null || true
+    [ -n "$STAGE_DIR" ] && rm -rf "$STAGE_DIR" 2>/dev/null || true
+}
+
+run_old_z2r() {
+    # Z2R_NO_EXEC=1 — тестовый хук: развернуть и выйти, не запуская z2r.sh
+    if [ "${Z2R_NO_EXEC:-0}" = "1" ]; then
+        echo "ℹ Z2R_NO_EXEC=1: запуск z2r.sh пропущен"
+        exit 0
+    fi
+    echo "Запускаю z2r.sh..."
+    cd "${INSTALL_DIR}" || exit 1
+
+    if ensure_bash && which bash >/dev/null 2>&1; then
+        SHELL_CMD="bash"
+    elif which ash >/dev/null 2>&1; then
+        SHELL_CMD="ash"
+    else
+        SHELL_CMD="sh"
+    fi
+
+    [ "$SHELL_CMD" != "bash" ] && echo "⚠ bash недоступен, запускаю через $SHELL_CMD"
+    # Прокидываем источник проекта из z2r.conf: иначе z2r.sh качает свои файлы
+    # (webui, config.default, lua, листы) из репозитория по умолчанию.
+    export Z2R_BRANCH="$BRANCH"
+    export Z2R_PROJECT_RAW_BASE="$RAW_URL"
+    [ -t 0 ] && exec "$SHELL_CMD" ./z2r.sh "$@"
+    if ( : < /dev/tty ) 2>/dev/null; then
+        exec "$SHELL_CMD" ./z2r.sh "$@" < /dev/tty
+    else
+        exec "$SHELL_CMD" ./z2r.sh "$@" < /dev/null
+    fi
+}
+
+abort_update_run_old() {
+    echo "Обновление отменено: один или несколько файлов не удалось скачать."
+    cleanup_update_temps
+    if [ -f "${INSTALL_DIR}/z2r.sh" ]; then
+        run_old_z2r "$@"
+    fi
+    echo "Старая версия ${INSTALL_DIR}/z2r.sh не найдена."
+    exit 1
+}
+
+RUN_INSTALLED=0
+if [ "$SCRIPT_PATH" = "$(resolve_launcher_path "$BIN_PATH")" ] ||
+    [ "$SCRIPT_PATH" = "$(resolve_launcher_path "${BIN_PATH%/*}/zator")" ]; then
+    RUN_INSTALLED=1
+fi
+
+# Сначала проверяем локальный DNS. Если он возвращает один рабочий IP,
+# используем его и пропускаем Google DoH проверку.
+if [ "$NO_UPDATE" != 1 ]; then
+    if ! check_local_dns; then
+        prepare_raw_github_resolve
+    fi
+fi
+
+if [ "$URL_ARGS_GIVEN" -eq 1 ]; then
+    verify_repo_branch
+fi
+install_launcher || { echo "Ошибка: не удалось установить лаунчер в ${BIN_PATH%/*}." >&2; exit 1; }
+SCRIPT_PATH=$PRIMARY_PATH
+migrate_installer_url || echo "⚠ Не удалось обновить INSTALLER_URL в $Z2R_CONF" >&2
+
+if [ "$URL_ARGS_GIVEN" -eq 1 ]; then
+    save_conf
+    echo "✓ Сохранено в $Z2R_CONF, сброс: z2r default"
+fi
+
+if [ "$PERSIST_AUTOUPDATE" = 1 ]; then
+    [ "$URL_ARGS_GIVEN" -eq 1 ] || save_conf
+    echo "✓ Автообновление выключено насовсем: AUTOUPDATE=off в $Z2R_CONF"
+    echo "  Ручное обновление остаётся: z2r update или меню п.5"
+fi
+
+if [ "$PERSIST_AUTOUPDATE_ON" = 1 ]; then
+    [ "$URL_ARGS_GIVEN" -eq 1 ] || save_conf
+    echo "✓ Автообновление включено: AUTOUPDATE=on в $Z2R_CONF"
+fi
+
+if [ "$PERSIST_CHANNEL" = 1 ]; then
+    [ "$URL_ARGS_GIVEN" -eq 1 ] || save_conf
+    if [ "$CHANNEL" = "beta" ]; then
+        echo "✓ Бета-канал включён: CHANNEL=beta в $Z2R_CONF"
+        echo "  Обновления ставят и бета-релизы. Вернуться: z2r -stable"
+    else
+        echo "✓ Стабильный канал: CHANNEL=stable в $Z2R_CONF"
+    fi
+fi
+
+# Свежий скачанный лаунчер не обновляем; установленные команды делят файл.
+if [ "$RUN_INSTALLED" = 1 ] && [ "$NO_UPDATE" != 1 ]; then
+    echo "Проверка обновлений установщика..."
+    TEMP_INSTALLER=$(mktemp "${TMPDIR:-/tmp}/z2r_inst.XXXXXX") || TEMP_INSTALLER=''
+
+    if [ -n "$TEMP_INSTALLER" ] && download_installer "$TEMP_INSTALLER"; then
+        if ! cmp "$SCRIPT_PATH" "$TEMP_INSTALLER" >/dev/null 2>&1; then
+            echo "✓ Найдено обновление установщика"
+            if replace_launcher "$TEMP_INSTALLER" "$PRIMARY_PATH"; then
+                rm -f "$TEMP_INSTALLER"
+                echo "✓ Установщик обновлен, перезапуск..."
+                echo ""
+                # Постоянные флаги и URL уже записаны. Восстанавливаем
+                # одноразовые аргументы перед перезапуском лаунчера.
+                [ -z "$LOCAL_TAR" ] || set -- --tar "$LOCAL_TAR" "$@"
+                [ -z "$DEPLOY_VERSION_ARG" ] || set -- "--version=$DEPLOY_VERSION_ARG" "$@"
+                [ -z "$DEPLOY_VARIANT_ARG" ] || set -- "--variant=$DEPLOY_VARIANT_ARG" "$@"
+                [ "$BETA_ALLOWED" != 1 ] || set -- --beta "$@"
+                [ "$RAW_UPDATE" != 1 ] || set -- -raw-update "$@"
+                [ "$CMD_UPDATE" != 1 ] || set -- update "$@"
+                [ "$CMD_CHECK" != 1 ] || set -- check "$@"
+                [ "$FORCE_UPDATE" != 1 ] || set -- --force "$@"
+                exec "$PRIMARY_PATH" "$@"
+            fi
+            echo "⚠ Не удалось заменить установщик, продолжаю текущий"
+        fi
+    fi
+    [ -z "$TEMP_INSTALLER" ] || rm -f "$TEMP_INSTALLER"
+fi
+
+# --- Главное дерево развёртывания ---
+# Основной путь — tar-релизы; raw-пофайловый остаётся резервом (сбой сети/релизов,
+# -raw-update, староверы). Порядок: локальный файл > пин-версия > принудительная
+# установка > свежая установка > проверка/автообновление.
+TAR_FLOW_DONE=0
+TAR_FLOW_SKIP=0
+TRACKING_NOW=$(read_env_value "$DEPLOY_VERSION_FILE" TRACKING)
+if [ "$RAW_UPDATE" = 1 ]; then
+    echo "ℹ Режим -raw-update: пофайловое обновление из ветки $BRANCH"
+elif [ -n "$LOCAL_TAR" ]; then
+    deploy_local_tar "$LOCAL_TAR" && TAR_FLOW_DONE=1
+elif [ -n "$DEPLOY_VERSION_ARG" ]; then
+    deploy_version "$DEPLOY_VERSION_ARG" && TAR_FLOW_DONE=1
+elif [ "$FORCE_UPDATE" = 1 ]; then
+    force_tar_update && TAR_FLOW_DONE=1
+elif ! zator_installed; then
+    fresh_tar_install
+    case $? in
+        0) TAR_FLOW_DONE=1 ;;
+        2) exit 1 ;;
+    esac
+elif [ ! -f "$DEPLOY_VERSION_FILE" ]; then
+    migrate_tar_install && TAR_FLOW_DONE=1
+elif [ "$NO_UPDATE" != 1 ] && check_updates; then
+    # сервер доступен: независимо от вердикта raw-фолбэк не нужен
+    if [ "$CMD_CHECK" = 1 ]; then
+        : # только проверка, ничего не качаем
+    elif [ "$CMD_UPDATE" = 1 ]; then
+        auto_tar_update && TAR_FLOW_DONE=1
+    elif [ "$AUTOUPDATE" = "off" ]; then
+        echo "ℹ Автообновление выключено (AUTOUPDATE=off в $Z2R_CONF). Ручное: z2r update или п.5 меню."
+    elif [ -n "$TRACKING_NOW" ] && [ "$TRACKING_NOW" != "latest" ]; then
+        echo "ℹ Версия закреплена ($TRACKING_NOW), автообновление выключено. Ручное: z2r update или п.5 меню."
+    elif [ "$UPDATE_ZATOR" = 1 ] || [ "$UPDATE_WEBUI" = 1 ]; then
+        auto_tar_update && TAR_FLOW_DONE=1
+    fi
+    TAR_FLOW_SKIP=1
+fi
+rm -f "$LATEST_JSON" 2>/dev/null
+
+if [ "$TAR_FLOW_DONE" = 1 ]; then
+    echo ""
+elif [ "$TAR_FLOW_SKIP" = 1 ] && [ -f "${INSTALL_DIR}/z2r.sh" ]; then
+    :
+elif { [ "$NO_UPDATE" = 1 ] || [ "$CMD_CHECK" = 1 ] || [ "$AUTOUPDATE" = "off" ] || { [ -n "$TRACKING_NOW" ] && [ "$TRACKING_NOW" != "latest" ]; }; } && zator_installed && [ -f "${INSTALL_DIR}/z2r.sh" ]; then
+    echo "ℹ Файлы zator не тронуты."
+else
+
+echo "=== Обновление zator ==="
+mkdir -p "${INSTALL_DIR}/zator/z2r_lib"
+mkdir -p "${INSTALL_DIR}/zator/extra_strats/cache/orchestra"
+mkdir -p "${INSTALL_DIR}/zator/lua"
+mkdir -p "$SHA_CACHE_DIR"
+
+# Получаем легкие GitHub-манифесты с SHA, чтобы не качать неизменившиеся файлы
+echo "Загрузка компонентов..."
+TEMP_JSON="/tmp/z2r_json_$$"
+TEMP_ROOT_JSON="/tmp/z2r_root_json_$$"
+TEMP_ORCHESTRA_JSON="/tmp/z2r_orchestra_json_$$"
+STAGE_DIR="/tmp/z2r_stage_$$"
+rm -rf "$STAGE_DIR"
+mkdir -p "$STAGE_DIR/tmp" "$STAGE_DIR/files" "$STAGE_DIR/meta" || abort_update_run_old "$@"
+
+fetch_api_manifest() {
+    if [ -z "$API_BASE_URL" ]; then
+        echo "[]" > "$1"
+        return 0
+    fi
+    $DL_CMD "$1" $DL_TIMEOUT "$(api_url "$2")" 2>/dev/null || echo "[]" > "$1"
+}
+
+fetch_api_manifest "$TEMP_JSON" "lib" &
+API_PID=$!
+fetch_api_manifest "$TEMP_ROOT_JSON" "" &
+ROOT_API_PID=$!
+fetch_api_manifest "$TEMP_ORCHESTRA_JSON" "orchestra" &
+ORCHESTRA_API_PID=$!
+
+wait "$API_PID"
+wait "$ROOT_API_PID"
+wait "$ORCHESTRA_API_PID"
+
+# Парсинг JSON
+LIB_FILES=$(grep '"name":' "$TEMP_JSON" 2>/dev/null | grep '\.sh"' | sed 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/' | tr '\n' ' ')
+if [ -z "$LIB_FILES" ]; then
+    LIB_FILES="$LIB_FILES_FALLBACK"
+fi
+for required_file in $LIB_FILES_REQUIRED; do
+    case " $LIB_FILES " in
+        *" $required_file "*) ;;
+        *) LIB_FILES="$LIB_FILES $required_file" ;;
+    esac
+done
+
+# Загрузка z2r.sh и библиотек
+echo "Загрузка библиотек..."
+
+Z2R_SHA=$(json_sha_by_name "$TEMP_ROOT_JSON" "z2r.sh")
+if ! download_project_file "${INSTALL_DIR}/z2r.sh" "z2r.sh" "$Z2R_SHA"; then
+    echo "Ошибка: не удалось загрузить ${INSTALL_DIR}/z2r.sh"
+    abort_update_run_old "$@"
+fi
+
+LIB_PIDS=""
+LIB_JOB_COUNT=0
+LIB_DOWNLOAD_FAILED=0
+for file in $LIB_FILES; do
+    file_sha=$(json_sha_by_name "$TEMP_JSON" "$file")
+    {
+        download_project_file "${INSTALL_DIR}/zator/z2r_lib/${file}" "lib/${file}" "$file_sha"
+    } &
+    LIB_PIDS="$LIB_PIDS $!"
+    LIB_JOB_COUNT=$((LIB_JOB_COUNT + 1))
+    if [ "$LIB_JOB_COUNT" -ge "$MAX_DOWNLOAD_JOBS" ]; then
+        for pid in $LIB_PIDS; do
+            wait "$pid" || LIB_DOWNLOAD_FAILED=1
+        done
+        LIB_PIDS=""
+        LIB_JOB_COUNT=0
+    fi
+done
+
+for pid in $LIB_PIDS; do
+    wait "$pid" || LIB_DOWNLOAD_FAILED=1
+done
+if [ "$LIB_DOWNLOAD_FAILED" -ne 0 ]; then
+    echo "Ошибка: не все библиотеки загружены."
+    abort_update_run_old "$@"
+fi
+
+echo "✓ Компоненты загружены"
+echo ""
+# Оркестратор и locked.lua (ручной режим). Отсутствие не критично:
+# z2r.sh при запуске сам докачает недостающие lua-модули.
+ORCHESTRATOR_SHA=$(json_sha_by_name "$TEMP_ORCHESTRA_JSON" "orchestrator.sh")
+LOCKED_SHA=$(json_sha_by_name "$TEMP_ORCHESTRA_JSON" "locked.lua")
+download_project_file "${INSTALL_DIR}/zator/extra_strats/cache/orchestra/orchestrator.sh" "orchestra/orchestrator.sh" "$ORCHESTRATOR_SHA" || {
+    echo "⚠ orchestrator.sh не загружен"
+}
+download_project_file "${INSTALL_DIR}/zator/lua/locked.lua" "orchestra/locked.lua" "$LOCKED_SHA" || {
+    echo "⚠ locked.lua не загружен, z2r.sh скачает его при запуске"
+}
+
+if ! apply_staged_updates; then
+    echo "Ошибка: не удалось применить загруженные файлы."
+    abort_update_run_old "$@"
+fi
+[ -x "${INSTALL_DIR}/z2r.sh" ] || chmod +x "${INSTALL_DIR}/z2r.sh"
+[ -x "${INSTALL_DIR}/zator/extra_strats/cache/orchestra/orchestrator.sh" ] || chmod +x "${INSTALL_DIR}/zator/extra_strats/cache/orchestra/orchestrator.sh" 2>/dev/null || true
+cleanup_update_temps
+echo "✓ Оркестратор и locked.lua загружены"
+echo ""
+
+fi
+
+echo "=== Запуск z2r.sh ==="
+run_old_z2r "$@"

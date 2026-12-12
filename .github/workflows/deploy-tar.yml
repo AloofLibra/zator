@@ -141,6 +141,8 @@ jobs:
 
       - name: Verify outputs
         run: |
+          sh -n zator
+          sh -n offline/z2r
           cd webui-src/dist
           for v in core webui full; do
             test -s "zator-$v.tar.gz"

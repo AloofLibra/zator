@@ -2580,8 +2580,12 @@ get_menu() {
     local main_intro main_items tui_main_last='' tui_summary tui_platform=''
     local tui_confirm_all='Вы действительно хотите удалить zator и zapret2?'
     local tui_confirm_one='Вы действительно хотите удалить zapret2?'
-    provider_init_once
-    init_telemetry
+    if [ "$Z2R_TUI_MODE" = 1 ]; then
+      provider_init_once local
+    else
+      provider_init_once
+      init_telemetry
+    fi
     # Подсказки загружаются лениво при подборе стратегии, не тормозят главное меню.
   while true; do
   	local strategies_status
@@ -2942,23 +2946,6 @@ esac
 
 #___Само выполнение скрипта начинается тут____
 
-# Устанавливается рядом с уже существующим z2r. Не перезаписываем чужую
-# команду и не меняем контракт bootstrap; --tui не запускает автообновление.
-z2r_register_tui_command() (
-  local launcher dir tmp
-  [[ "$0" -ef /opt/z2r.sh && "$ZATOR_ROOT" == /opt/zator && -r "$LIB_DIR/tui.sh" ]] || return 0
-  launcher=$(type -P z2r) || return 0
-  dir=${launcher%/*}
-  [[ $dir == /* && ! -e $dir/zator && ! -L $dir/zator ]] || return 0
-  tmp=$(mktemp "$dir/.zator.XXXXXX") || return 1
-  trap 'rm -f -- "$tmp"' EXIT
-  printf '%s\n' '#!/bin/sh' 'case "${1:-}" in' \
-    '  --tui) exec bash /opt/z2r.sh "$@" ;;' \
-    '  *) exec z2r "$@" ;;' 'esac' > "$tmp" &&
-    chmod 755 "$tmp" && ln "$tmp" "$dir/zator"
-)
-
-z2r_register_tui_command || true
 detect_os
 if [ "$hardware" = "keenetic" ]; then
   config_keenetic_init_sync || echo -e "${yellow}Не удалось обновить init-скрипт Keenetic из локального payload.${plain}" >&2

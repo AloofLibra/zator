@@ -174,7 +174,7 @@ provider_init_once() {
 
   provider_load_database
 
-  if [ ! -s "$PROVIDER_CACHE" ]; then
+  if [ "${1:-}" != local ] && [ ! -s "$PROVIDER_CACHE" ]; then
     echo "Определяем провайдера..."
     _detect_api_simple || true
   fi

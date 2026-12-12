@@ -178,7 +178,7 @@ def gallery_frames(proc, master, slave, first, folder, name, marker):
     screen(master, 1.3)
 
 
-def installed_menu(root, *, cols=80, rows=24, locale='C.UTF-8', benchmark=None):
+def installed_menu(root, *, cols=80, rows=24, locale='C.UTF-8', benchmark=None, launcher=None):
     zator = root / 'zator'
     zapret = root / 'zapret2'
     libs = zator / 'z2r_lib'
@@ -213,16 +213,34 @@ def installed_menu(root, *, cols=80, rows=24, locale='C.UTF-8', benchmark=None):
                ZATOR_ROOT=str(zator), ZAPRET2_ROOT=str(zapret), ORCH_DIR=str(orch),
                Z2R_SUPERSWEEP_DIR=str(root / 'no-active-sweep'), Z2R_SUPERSWEEP_ARCHIVE_DIR=str(report),
                Z2R_PROFILE_STATE_FILE=str(root / 'no-profile-lock'))
+    argv = ['bash', 'z2r.sh', '--tui']
+    if launcher:
+        env.update(Z2R_INSTALL_DIR=str(root), Z2R_BIN_PATH=str(bin_dir / 'z2r'))
+        subprocess.run(['sh', 'zator'], cwd=ROOT, env=dict(env, Z2R_LAUNCHER_INSTALL_ONLY='1'), check=True)
+        shutil.copyfile(ROOT / 'z2r.sh', root / 'z2r.sh')
+        (cache / 'provider.txt').unlink()
+        (libs / 'telemetry.config').write_text('tel_enabled=1\ntel_uuid=test\n')
+        for name in ('curl', 'wget', 'nslookup'):
+            path = bin_dir / name
+            path.write_text('#!/bin/sh\n: > "$Z2R_INSTALL_DIR/network-attempt"\nexit 99\n')
+            path.chmod(0o755)
+        argv = [str(bin_dir / launcher), '--tui']
     master, slave = pty.openpty()
     resize(slave, cols, rows)
     original = termios.tcgetattr(slave)
-    proc = subprocess.Popen(['bash', 'z2r.sh', '--tui'], cwd=ROOT, stdin=slave, stdout=slave, stderr=slave, env=env)
+    proc = subprocess.Popen(argv, cwd=ROOT, stdin=slave, stdout=slave, stderr=slave, env=env)
     try:
         if benchmark:
             benchmark(proc.pid, master, slave)
             return
         first = screen(master, 3)
         assert ENTER in first and 'Главное меню'.encode() in first, first[-1000:]
+        if launcher:
+            os.write(master, b'q')
+            assert proc.wait(timeout=3) == 0
+            assert not (root / 'network-attempt').exists(), launcher
+            assert termios.tcgetattr(slave) == original  # ty: ignore[missing-attribute]
+            return
         assert 'Управление аппаратным ускорением zapret2'.encode() in first
         assert 'СИСТЕМА'.encode() not in first
         gallery = os.environ.get('Z2R_TUI_GALLERY')
@@ -352,4 +370,7 @@ if __name__ == '__main__':
         scenario(sig=signo, ascii_mode=True)
     with tempfile.TemporaryDirectory() as tmp:
         installed_menu(pathlib.Path(tmp))
+    for launcher in ('zator', 'z2r'):
+        with tempfile.TemporaryDirectory() as tmp:
+            installed_menu(pathlib.Path(tmp), launcher=launcher)
     print('tui PTY ok')
