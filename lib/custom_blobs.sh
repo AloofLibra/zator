@@ -476,7 +476,7 @@ custom_blobs_submenu() {
 
   while true; do
     [ "${Z2R_TUI_MODE:-0}" = 1 ] || clear -x
-    ui_menu_read "Свои блобы (custom_blob)" _custom_blobs_submenu_draw "${ans:-}"
+    ui_menu_read "Свои блобы (custom_blob)" _custom_blobs_submenu_draw "${ans:-}" '' '0'
     ans=$MENU_ANSWER
     case "$ans" in
       "0"|"")

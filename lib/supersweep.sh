@@ -141,7 +141,7 @@ supersweep_report_cli() {
 supersweep_status_menu() {
     local answer
     if [ "${Z2R_TUI_MODE:-0}" = 1 ]; then
-        tui_select 'Суперавтопрогон: прогресс и последний результат' '' '' '' '' supersweep_report_cli
+        tui_select 'Суперавтопрогон: прогресс и последний результат' '' '' '' '' supersweep_report_cli '' '0'
         return $?
     fi
     while :; do

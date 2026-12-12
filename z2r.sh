@@ -434,7 +434,7 @@ if [ "$Z2R_TUI_MODE" = 1 ]; then
     exit 1
   fi
   source "$LIB_DIR/tui.sh"
-  if ! tui_can_start || ! tui_size; then
+  if ! tui_can_start; then
     printf '%s\n' 'TUI: не удалось настроить терминал. Классический интерфейс: z2r.' >&2
     exit 1
   fi
@@ -2464,7 +2464,7 @@ webui_submenu() {
     case "$status_line" in
       running:*) webui_running=1 ;;
     esac
-    ui_menu_read "Web UI" _webui_submenu_draw "${webui_answer:-}"
+    ui_menu_read "Web UI" _webui_submenu_draw "${webui_answer:-}" '' '0'
     webui_answer=$MENU_ANSWER
     case "$webui_answer" in
       "1")
@@ -2573,11 +2573,13 @@ z2r_show_error_journal() {
 }
 
 get_menu() {
-    TITLE_MENU_LINE=""
-    if [[ -s "$PREMIUM_TITLE_FILE" ]]; then
-      TITLE_MENU_LINE="\n${pink}Титул:${plain} $(cat "$PREMIUM_TITLE_FILE")${yellow}\n"
-    fi
-    local main_intro main_items tui_main_last='' tui_summary tui_platform=''
+    local main_intro main_items main_title tui_main_last='' tui_summary tui_platform='' tui_mascot tui_release
+    local strategies_status='' fallback_tls fallback_http menu_service_state menu_service_color
+    local _cfg_file stamp stamp_at=-5 menu_file menu_bin menu_path_bin='' menu_path_at=-5
+    local group meta refresh
+    local -A menu_stamp=() menu_previous=()
+    local tui_main_stats_at=-5 stats_epoch=''
+    local -a menu_files=()
     local tui_confirm_all='Вы действительно хотите удалить zator и zapret2?'
     local tui_confirm_one='Вы действительно хотите удалить zapret2?'
     if [ "$Z2R_TUI_MODE" = 1 ]; then
@@ -2588,11 +2590,61 @@ get_menu() {
     fi
     # Подсказки загружаются лениво при подборе стратегии, не тормозят главное меню.
   while true; do
-  	local strategies_status
-    strategies_status=$(get_orchestra_locks_info) || strategies_status=""
-    local _cfg_file
-    _cfg_file="$(config_get_file 2>/dev/null)" || _cfg_file=""
-    menu_config_snapshot "$_cfg_file"
+    if [[ "$Z2R_TUI_MODE" == 1 ]]; then
+      # Один stat на снимок отображения: inode + ctime/mtime (включая доли
+      # секунды, если доступны). При отсутствии stat перестраиваем снимок.
+      menu_files=()
+      menu_bin="$ZAPRET2_ROOT/nfq2/nfqws2"
+      if [[ ! -x $menu_bin ]]; then
+        if (( SECONDS - menu_path_at >= 5 )) || [[ ${tui_console_epoch:-0} != "$stats_epoch" ]]; then
+          menu_path_bin=$(command -v nfqws2) || menu_path_bin=''
+          menu_path_at=$SECONDS
+        fi
+        menu_bin=$menu_path_bin
+      fi
+      for menu_file in "$ZAPRET2_ROOT/config" "$ZAPRET2_ROOT/config.default" "$menu_bin" \
+          "$ORCH_LOCK_FILE" "$ORCH_DIR/locked.manual.tsv" /tmp/nfqws2_1.err \
+          "${DEPLOY_VERSION_FILE:-}" "${DEPLOY_LATEST_FILE:-}" "${DEPLOY_CACHE_DIR:-}/sources.env" \
+          "$ZATOR_ROOT/webui/run-webui.sh"; do
+        [[ ! -e $menu_file ]] || menu_files+=("$menu_file")
+      done
+      stamp=''
+      if (( ${#menu_files[@]} )); then
+        stamp=$(stat -L -c '%n|%d:%i:%s:%y:%z' -- "${menu_files[@]}" 2>/dev/null) || stamp=''
+      fi
+    fi
+    refresh=0
+    # TTL страхует ФС/stat без дробных меток, а epoch — возврат из legacy.
+    if [[ -z ${stamp:-} || ${tui_console_epoch:-0} != "$stats_epoch" ]] || (( SECONDS - stamp_at >= 5 )); then
+      refresh=1; stamp_at=$SECONDS
+    fi
+    menu_stamp=()
+    while IFS='|' read -r menu_file meta; do
+      [[ -n $meta ]] || continue
+      case $menu_file in
+        "$ZAPRET2_ROOT/config") group=config ;;
+        "$ZAPRET2_ROOT/config.default") group=default ;;
+        "$ORCH_LOCK_FILE"|"$ORCH_DIR/locked.manual.tsv") group=locks ;;
+        "$menu_bin") group=bin ;;
+        /tmp/nfqws2_1.err) group=err ;;
+        *) group=deploy ;;
+      esac
+      menu_stamp[$group]+="$menu_file|$meta"$'\n'
+    done <<< "${stamp:-}"
+    if (( refresh )) || [[ ${menu_stamp[locks]:-} != "${menu_previous[locks]:-}" ]]; then
+      get_orchestra_locks_info strategies_status
+      fallback_tls=$(fallback_strategy_text)
+      fallback_http=$(fallback_http_strategy_text)
+    fi
+    if (( refresh )) || [[ ${menu_stamp[config]:-} != "${menu_previous[config]:-}" || ${menu_stamp[default]:-} != "${menu_previous[default]:-}" ]]; then
+      _cfg_file="$(config_get_file 2>/dev/null)" || _cfg_file=""
+      menu_config_snapshot "$_cfg_file"
+      MENU_WAN_LINE=""
+      if [[ -n $MENU_WAN_VAL ]]; then
+        MENU_WAN_LINE="WAN-порт: ${plain}${MENU_WAN_VAL}${yellow}
+"
+      fi
+    fi
     if type platform_summary_text >/dev/null 2>&1; then
       # Модель и прошивка не меняются при переходах по меню. Остальные
       # данные по-прежнему перечитываем после действий и обновлений.
@@ -2602,47 +2654,52 @@ get_menu() {
         MENU_PLATFORM="$(platform_summary_text)" || MENU_PLATFORM="неизвестно"
         tui_platform=$MENU_PLATFORM
       fi
-      MENU_UPTIME="$(platform_uptime_text)" || MENU_UPTIME="неизвестно"
-      MENU_RAM="$(platform_ram_text)" || MENU_RAM="неизвестно"
     else
       MENU_PLATFORM="неизвестно"
-      MENU_UPTIME="неизвестно"
-      MENU_RAM="неизвестно"
     fi
-    MENU_ZATOR_DATE="неизвестно"
-    MENU_WEBUI_DATE="неизвестно"
-    MENU_DEPLOY_NOTICE=""
-    MENU_ZAPRET2_LINE=""
-    MENU_ZAPRET2_VER="$(zapret2_version_short)" || MENU_ZAPRET2_VER=""
-    if [ -n "$MENU_ZAPRET2_VER" ]; then
-      MENU_ZAPRET2_LINE="zapret2 (nfqws2): ${plain}${MENU_ZAPRET2_VER}${yellow}
-"
+    if (( refresh )) || [[ ${menu_stamp[config]:-} != "${menu_previous[config]:-}" || ${menu_stamp[default]:-} != "${menu_previous[default]:-}" || ${menu_stamp[deploy]:-} != "${menu_previous[deploy]:-}" ]]; then
+      MENU_ZATOR_DATE="неизвестно"
+      MENU_WEBUI_DATE="неизвестно"
+      MENU_DEPLOY_NOTICE=""
+      if type deploy_menu_header >/dev/null 2>&1; then deploy_menu_header; fi
     fi
-    if type deploy_menu_header >/dev/null 2>&1; then
-      deploy_menu_header
-    fi
-    MENU_ERR_LINE=""
-    MENU_ERR_STATE=""
-    if [ -s /tmp/nfqws2_1.err ] && z2r_err_journal /tmp/nfqws2_1.err | grep -q .; then
-      MENU_ERR_N="$(z2r_err_journal /tmp/nfqws2_1.err | grep -c .)"
-      MENU_ERR_LINE="${red}Ошибки nfqws2: ${MENU_ERR_N} — посмотрите п.666 меню${yellow}
-"
-      MENU_ERR_STATE="${red} (ошибок: ${MENU_ERR_N})${yellow}"
-    fi
-    # WAN-порт из config рядом с платформой: IFACE_WAN прописан установщиком
-    # на Keenetic; на OpenWRT/VPS эталонная строка закомментирована и строка
-    # в шапке не появляется (config_get_iface_wan читает только раскомментированное)
-    MENU_WAN_LINE=""
-    if type config_get_iface_wan >/dev/null 2>&1; then
-      MENU_WAN_VAL="$(config_get_iface_wan 2>/dev/null || true)"
-      if [ -n "$MENU_WAN_VAL" ]; then
-        MENU_WAN_LINE="WAN-порт: ${plain}${MENU_WAN_VAL}${yellow}
+    if (( refresh )) || [[ ${menu_stamp[bin]:-} != "${menu_previous[bin]:-}" ]]; then
+      MENU_ZAPRET2_LINE=""
+      if [[ "$Z2R_TUI_MODE" == 1 ]]; then
+        MENU_ZAPRET2_VER="$(zapret2_version_short "$menu_bin")" || MENU_ZAPRET2_VER=""
+      else
+        MENU_ZAPRET2_VER="$(zapret2_version_short)" || MENU_ZAPRET2_VER=""
+      fi
+      if [ -n "$MENU_ZAPRET2_VER" ]; then
+        MENU_ZAPRET2_LINE="zapret2 (nfqws2): ${plain}${MENU_ZAPRET2_VER}${yellow}
 "
       fi
     fi
-	TITLE_MENU_LINE=""
+    if (( refresh )) || [[ ${menu_stamp[err]:-} != "${menu_previous[err]:-}" ]]; then
+      MENU_ERR_LINE=""
+      MENU_ERR_STATE=""
+      if [ -s /tmp/nfqws2_1.err ] && MENU_ERR_N="$(z2r_err_journal /tmp/nfqws2_1.err | grep -c .)"; then
+        MENU_ERR_LINE="${red}Ошибки nfqws2: ${MENU_ERR_N} — посмотрите п.666 меню${yellow}
+"
+        MENU_ERR_STATE="${red} (ошибок: ${MENU_ERR_N})${yellow}"
+      fi
+    fi
+    for group in config default locks bin err deploy; do menu_previous[$group]=${menu_stamp[$group]:-}; done
+    if [[ "$Z2R_TUI_MODE" == 0 || ${tui_console_epoch:-0} != "$stats_epoch" ]] || (( SECONDS - tui_main_stats_at >= 5 )); then
+      stats_epoch=${tui_console_epoch:-0}; tui_main_stats_at=$SECONDS
+      MENU_UPTIME="$(platform_uptime_text)" || MENU_UPTIME="неизвестно"
+      MENU_RAM="$(platform_ram_text)" || MENU_RAM="неизвестно"
+      if pidof nfqws2 >/dev/null; then menu_service_state=запущен; else menu_service_state=остановлен; fi
+    fi
+    if [[ $menu_service_state == запущен ]]; then
+      menu_service_color="${green}Запущен"
+    else
+      menu_service_color="${red}Остановлен"
+    fi
+    TITLE_MENU_LINE="" main_title=""
     if [[ -s "$PREMIUM_TITLE_FILE" ]]; then
-      TITLE_MENU_LINE="\n${pink}Титул:${plain} $(cat "$PREMIUM_TITLE_FILE")${yellow}\n"
+      IFS= read -r main_title < "$PREMIUM_TITLE_FILE" || true
+      TITLE_MENU_LINE="\n${pink}Титул:${plain} ${main_title}${yellow}\n"
     fi
     if [ "$Z2R_TUI_MODE" = 0 ]; then
       clear -x
@@ -2652,14 +2709,15 @@ get_menu() {
       echo -e "${cyan}========================================${plain}"
       echo ""
     fi
-    main_intro="
+    tui_mascot="
 ${Fcyan}+-----------------------------------------------------------------+
 ${Fyellow}     _____     ____ │  ${Fgreen}1 MB / 10 GB${Fyellow}        ${Fpink}⏳${Fyellow}  ETA: КТТС         │
 ${Fyellow}    /      \  |  o |│  [====>          ]                         │
 ${Fyellow}   |        |/ ___\|│     ${Fpink}(_o_)${Fyellow} ---->  ${Fcyan}z a t o r${Fyellow}  <---- ${Fpink}(_o_)${Fyellow}    │
 ${Fyellow}   |_________/      │                                            │
 ${Fyellow}   |_|_| |_|_|      │  ${Fgreen}speed: 0.0001 Mb/s${Fyellow}   stability: возможно  │
-${Fcyan}+-----------------------------------------------------------------+
+${Fcyan}+-----------------------------------------------------------------+"
+    main_intro="$tui_mascot
 ${plain}
 ${green}Я черепашка Дейв. И я медленный.${yellow}
 ${green}Прямо как твой интернет.${yellow}
@@ -2673,8 +2731,8 @@ ${MENU_ZAPRET2_LINE}${MENU_DEPLOY_NOTICE}${MENU_ERR_LINE}${TITLE_MENU_LINE}
 ${green}Выберите необходимое действие:${yellow}"
     main_items="${Fcyan}0.${yellow} Выход
 ${Fcyan}01.${yellow} Проверить доступность сервисов (Тест не точен)
-${Fcyan}1.${yellow} Фиксация стратегии профиля/безразборного блока. Текущие: ${plain}[ ${strategies_status} ]${yellow} (fallback TLS: ${plain}[$(fallback_strategy_text)]${yellow}, HTTP: ${plain}[$(fallback_http_strategy_text)]${yellow})
-${Fcyan}2.${yellow} Стоп/старт zapret2, ${Fcyan}22${yellow} - рестарт (сейчас: $(pidof nfqws2 >/dev/null && echo "${green}Запущен${yellow}" || echo "${red}Остановлен${yellow}"))
+${Fcyan}1.${yellow} Фиксация стратегии профиля/безразборного блока. Текущие: ${plain}[ ${strategies_status} ]${yellow} (fallback TLS: ${plain}[$fallback_tls]${yellow}, HTTP: ${plain}[$fallback_http]${yellow})
+${Fcyan}2.${yellow} Стоп/старт zapret2, ${Fcyan}22${yellow} - рестарт (сейчас: ${menu_service_color}${yellow})
 ${Fcyan}3.${yellow} Запуск blockcheck2 и сохранение SUMMARY
 ${Fcyan}4.${yellow} Удаление zator и zapret2, ${Fcyan} 44.${yellow} Удаление zapret2
 ${Fcyan}5.${yellow} Обновление zator и zapret2 (релизы, стратегии, листы)
@@ -2701,17 +2759,21 @@ ${Fcyan}777.${yellow} Активировать zeefeer premium (Нажимать
       main_items+=$'\n'"${red}999. Секретный пункт. Нажимать на свой страх и риск${plain}"
     fi
     if [ "$Z2R_TUI_MODE" = 1 ]; then
-      tui_summary="zapret2: $(pidof nfqws2 >/dev/null && echo 'запущен' || echo 'остановлен') | ${MENU_PLATFORM}
-Версия zator: ${MENU_ZATOR_VERSION:-неизвестно}
+      tui_release=${MENU_ZATOR_VERSION:-}
+      case $tui_release in ''|unknown|branch) tui_release=$MENU_ZATOR_DATE ;; esac
+      tui_summary="zapret2: $menu_service_state | ${MENU_PLATFORM}
+Версия zator: ${tui_release}
 Версия config: ${MENU_CONFIG_DATE}
 Аптайм: ${MENU_UPTIME}
 RAM: ${MENU_RAM}
 CPU: -
 Движок: ${MENU_ZAPRET2_VER:-нет данных}
 Авторотация: ${MENU_AUTO_MODE}
-Профили: ${strategies_status}
-${MENU_WAN_LINE}${MENU_DEPLOY_NOTICE}${MENU_ERR_LINE}"
-      tui_select 'Главное меню' "$(printf '%b' "$main_items")" "$(printf '%b' "$tui_summary")" "$tui_main_last" '22 44' || exit 1
+Профили: ${strategies_status}"
+      printf -v tui_summary '%b\n%s\n%s\n%s\n%b' "$tui_summary" "Город/провайдер: $PROVIDER_MENU" \
+        "${MENU_WAN_VAL:+WAN-порт: $MENU_WAN_VAL}" "${main_title:+Титул: $main_title}" "$MENU_DEPLOY_NOTICE$MENU_ERR_LINE"
+      printf -v tui_mascot '%b' "$tui_mascot"
+      tui_select 'Главное меню' "$(printf '%b' "$main_items")" "$tui_summary" "$tui_main_last" '22 44' '' "$tui_mascot" '1 5 6 9 11 14 15 16 17 19 20 21 666' || exit 1
       answer_menu=$TUI_ANSWER
       tui_main_last=$answer_menu
     else
@@ -2807,6 +2869,7 @@ ${MENU_WAN_LINE}${MENU_DEPLOY_NOTICE}${MENU_ERR_LINE}"
     if type deploy_update_menu >/dev/null 2>&1; then
       deploy_update_menu
     else
+      if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then tui_restore; fi
       echo -e "${yellow}Обновление из релизов недоступно: нет lib/deploy.sh (обновитесь через лаунчер z2r). Прежнее поведение:${plain}"
       backup_helper_ask_and_create
       # Сетевые сбои не должны ронять меню (set -e): модули не критичны,
@@ -2918,7 +2981,7 @@ ${MENU_WAN_LINE}${MENU_DEPLOY_NOTICE}${MENU_ERR_LINE}"
 
   "666")
     if [ "$Z2R_TUI_MODE" = 1 ]; then
-      tui_select 'Ошибки nfqws2 — журнал последнего запуска' '' '' '' '' z2r_show_error_journal || true
+      tui_select 'Ошибки nfqws2 — журнал последнего запуска' '' '' '' '' z2r_show_error_journal '' '0' || true
     else
       z2r_show_error_journal
       pause_enter
@@ -2960,6 +3023,7 @@ esac
 # в классическом режиме, означает запрос переустановки из пункта 5.
 if [ "$Z2R_TUI_MODE" = 1 ]; then
   get_menu
+  tui_restore
 fi
 # Tar updates may not restart zapret2 when its config is unchanged. The
 # launcher runs this freshly deployed z2r.sh immediately after extraction, so

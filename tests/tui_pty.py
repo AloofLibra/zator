@@ -15,6 +15,8 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+HEADER = ('ZATOR 1.4', 'Конфиг: 2026-11-20', 'Титул: Тест Дейва', 'WAN-порт: pppoe-wan',
+          'Город/провайдер: Fixture', 'Доступно обновление: zator 1.5', 'Есть новый конфиг от 2026-11-21')
 ENTER, LEAVE = b'\x1b[?1049h', b'\x1b[?1049l'
 
 
@@ -40,7 +42,7 @@ def scenario(exit_key=None, sig=None, ascii_mode=False):
     resize(slave, 80, 24)
     original = termios.tcgetattr(slave)
     env = dict(os.environ, TERM='xterm-256color', LC_ALL='C' if ascii_mode else 'C.UTF-8',
-               Z2R_TUI_ASCII=str(int(ascii_mode)))
+               Z2R_TUI_ASCII=str(int(ascii_mode)), Z2R_TUI_ESC_TIMEOUT='0.16' if ascii_mode else '0.04')
     # exec keeps the PTY child PID useful for direct signal delivery and /proc checks.
     proc = subprocess.Popen(['bash', '-c', r'''
         source lib/tui.sh || exit
@@ -56,9 +58,14 @@ def scenario(exit_key=None, sig=None, ascii_mode=False):
         assert (b'------' if ascii_mode else '──────'.encode()) in first
         assert b'\x1b[7m' not in first
         assert not screen(master, 0.2), 'idle unexpectedly redrew'
-        os.write(master, b'\x1b')
+        if ascii_mode:
+            os.write(master, b'\x1b')
+            time.sleep(0.06)  # Adjustable initial timeout on slow SSH.
+            os.write(master, b'[')
+        else:
+            os.write(master, b'\x1b[')
         time.sleep(0.06)
-        os.write(master, b'[B')
+        os.write(master, b'B')
         nav = screen(master)
         assert b'\x1b[2J' not in nav and nav, nav
         if exit_key is not None:
@@ -70,7 +77,9 @@ def scenario(exit_key=None, sig=None, ascii_mode=False):
             screen(master)
             # Navigate to Domains and transfer the terminal to a legacy prompt.
             assert b'\x1b[?1000h\x1b[?1006h' in first
-            os.write(master, b'\x1b[<65;8;5M\x1b[<0;8;8M\x1b[<0;8;8m')
+            os.write(master, b'\x1b[<65;8;5M\x1b[<0;8;')
+            time.sleep(0.06)
+            os.write(master, b'8M\x1b[<0;8;8m')
             handoff = screen(master, 0.6)
             assert b'\x1b[?1006l\x1b[?1000l' in handoff
             assert LEAVE in handoff and b'LEGACY>' in handoff, handoff[-500:]
@@ -170,6 +179,9 @@ def gallery_frames(proc, master, slave, first, folder, name, marker):
         assert marker.encode() in data, (name, cols, rows)
         if name == 'menu':
             assert ('Система'.encode() in data) == (cols >= 108)
+            for text in HEADER:
+                assert text.encode() in data, (cols, rows, text)
+            assert (b'|_________/' in data) == (cols >= 72)
             label = 'Фиксация стратегии профиля' if cols >= 60 else 'Стратегии профилей'
             assert label.encode() in data, (cols, rows)
         (folder / f'{name}-{cols}x{rows}.ansi').write_bytes(data)
@@ -178,7 +190,7 @@ def gallery_frames(proc, master, slave, first, folder, name, marker):
     screen(master, 1.3)
 
 
-def installed_menu(root, *, cols=80, rows=24, locale='C.UTF-8', benchmark=None, launcher=None):
+def installed_menu(root, *, cols=80, rows=24, locale='C.UTF-8', benchmark=None, launcher=None, prefix=()):
     zator = root / 'zator'
     zapret = root / 'zapret2'
     libs = zator / 'z2r_lib'
@@ -193,8 +205,13 @@ def installed_menu(root, *, cols=80, rows=24, locale='C.UTF-8', benchmark=None, 
     (cache / 'provider.txt').write_text('Fixture\n')
     (libs / 'telemetry.config').write_text('tel_enabled=0\n')
     (cache / 'deploy').mkdir()
-    (cache / 'deploy/version.env').write_text('ZATOR_VERSION="1.4"\n')
-    shutil.copyfile(ROOT / 'config.default', zapret / 'config')
+    (cache / 'deploy/version.env').write_text('ZATOR_VERSION="1.4"\nZATOR_SHA="old"\n')
+    (cache / 'deploy/latest.env').write_text('LATEST_RELEASE="1.5"\nLATEST_ZATOR_SHA="new"\nLATEST_ZATOR_DATE="2026-11-21"\n')
+    (cache / 'premium.title').write_text('Тест Дейва\n', encoding='utf-8')
+    config = (ROOT / 'config.default').read_text(encoding='utf-8')
+    config = '\n'.join(line for line in config.splitlines() if not line.startswith('# Last modified:'))
+    (zapret / 'config').write_text(f'# Last modified: 2026-11-20 12:00:00\n{config}\nIFACE_WAN=pppoe-wan\n', encoding='utf-8')
+    (zapret / 'config.default').write_text('# Last modified: 2026-11-21 12:00:00\n', encoding='utf-8')
     fake = zator / 'files/fake'
     fake.mkdir(parents=True)
     (fake / 'fixture.bin').touch()
@@ -228,20 +245,25 @@ def installed_menu(root, *, cols=80, rows=24, locale='C.UTF-8', benchmark=None, 
     master, slave = pty.openpty()
     resize(slave, cols, rows)
     original = termios.tcgetattr(slave)
-    proc = subprocess.Popen(argv, cwd=ROOT, stdin=slave, stdout=slave, stderr=slave, env=env)
+    proc = subprocess.Popen([*prefix, *argv], cwd=ROOT, stdin=slave, stdout=slave, stderr=slave, env=env)
     try:
         if benchmark:
             benchmark(proc.pid, master, slave)
+            if prefix:
+                assert proc.wait(timeout=3) == 0
             return
         first = screen(master, 3)
         assert ENTER in first and 'Главное меню'.encode() in first, first[-1000:]
         if launcher:
+            assert 'Город/провайдер: Не определён'.encode() in first
             os.write(master, b'q')
             assert proc.wait(timeout=3) == 0
             assert not (root / 'network-attempt').exists(), launcher
             assert termios.tcgetattr(slave) == original  # ty: ignore[missing-attribute]
             return
-        assert 'Управление аппаратным ускорением zapret2'.encode() in first
+        for text in HEADER:
+            assert text.encode() in first, text
+        assert b'|_________/' in first
         assert 'СИСТЕМА'.encode() not in first
         gallery = os.environ.get('Z2R_TUI_GALLERY')
         if gallery:
@@ -251,18 +273,19 @@ def installed_menu(root, *, cols=80, rows=24, locale='C.UTF-8', benchmark=None, 
         os.write(master, b'i')
         details = screen(master, 0.6)
         assert 'Подробности'.encode() in details
+        assert 'Версия zator: 1.4'.encode() in details
         os.write(master, b'\x1b')
         screen(master, 0.5)
         os.write(master, b'17\r')
         guide = screen(master, 1)
-        assert ENTER in guide and 'Что делает проект'.encode() in guide
+        assert ENTER not in guide and LEAVE not in guide and 'Что делает проект'.encode() in guide
         os.write(master, b'q')
         assert 'Главное меню'.encode() in screen(master, 1)
         os.write(master, b'5\r')
         assert 'Обновление zator и zapret2'.encode() in screen(master, 1)
         os.write(master, b'6\r')
         source = screen(master, 1)
-        assert ENTER in source and 'локальный архив из /tmp'.encode() in source
+        assert ENTER not in source and LEAVE not in source and 'локальный архив из /tmp'.encode() in source
         os.write(master, b'0\r')
         assert 'Обновление zator и zapret2'.encode() in screen(master, 1)
         os.write(master, b'0\r')
@@ -280,21 +303,40 @@ def installed_menu(root, *, cols=80, rows=24, locale='C.UTF-8', benchmark=None, 
         assert 'Главное меню'.encode() in screen(master, 1)
         os.write(master, b'14\r')
         panel = screen(master, 1.4)
-        assert ENTER in panel and 'Главное меню / Web UI'.encode() in panel
+        assert ENTER not in panel and LEAVE not in panel and 'Главное меню / Web UI'.encode() in panel
         assert 'Показать статус и URL'.encode() in panel
         os.write(master, b'0\r')
         assert 'Главное меню'.encode() in screen(master, 1.4)
         os.write(master, b'6\r')
         sub = screen(master, 1)
         assert 'Главное меню / Управление доменами'.encode() in sub, sub[-500:]
+        assert ENTER not in sub and LEAVE not in sub and b'\x1b[2J' not in sub, 'native transition reset the terminal'
         for text in ('netrogat.txt', 'TCP_Custom · RKN-обработка', 'TCP_Custom · Подстроки', '0  Назад'):
             assert text.encode() in sub, text
         assert 'Списки доменов'.encode() not in sub
         if gallery:
             gallery_frames(proc, master, slave, sub, pathlib.Path(gallery), 'domains', 'Управление доменами')
+        # Replace config while another screen is open (external writer).
+        replacement = zapret / 'config.new'
+        replacement.write_text((zapret / 'config').read_text(encoding='utf-8').replace('pppoe-wan', 'pppoe-new'), encoding='utf-8')
+        replacement.replace(zapret / 'config')
         os.write(master, b'\x1b[<0;8;22M\x1b[<0;8;22m')
         back = screen(master, 1)
         assert 'Главное меню'.encode() in back, back[-500:]
+        assert ENTER not in back and LEAVE not in back, 'mouse return reset the terminal'
+        assert b'pppoe-new' in back
+        os.write(master, b'6\r')
+        assert 'Управление доменами'.encode() in screen(master, 0.4)
+        live = zapret / 'config'
+        meta = live.stat()
+        text = live.read_text(encoding='utf-8')
+        for wan in ('pppoe-aa1', 'pppoe-aa2'):
+            live.write_text(text.replace('pppoe-new', wan), encoding='utf-8')
+            os.utime(live, ns=(meta.st_atime_ns, meta.st_mtime_ns))
+        os.write(master, b'q')
+        back = screen(master, 0.6)
+        assert b'pppoe-aa2' in back and b'pppoe-aa1' not in back
+        assert ENTER not in back and LEAVE not in back
         os.write(master, b'44\r')
         confirm = screen(master, 1)
         assert 'Подтвердить удаление'.encode() in confirm
@@ -336,7 +378,8 @@ def installed_menu(root, *, cols=80, rows=24, locale='C.UTF-8', benchmark=None, 
         os.write(master, b'\r')
         assert ENTER in screen(master, 1)
         os.write(master, b'q')
-        assert 'Главное меню'.encode() in screen(master, 1)
+        main = screen(master, 1)
+        assert 'Главное меню'.encode() in main and 'Город/провайдер: PTY ISP - PTY City'.encode() in main
         os.write(master, b'1\r')
         assert 'Управление стратегиями'.encode() in screen(master, 1.4)
         os.write(master, b'13\r')

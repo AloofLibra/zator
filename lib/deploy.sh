@@ -1467,7 +1467,7 @@ deploy_update_menu() {
   while true; do
     if [ "${Z2R_TUI_MODE:-0}" = 1 ]; then
       deploy_menu_header
-      tui_select 'Обновление zator и zapret2' "$(_deploy_update_menu_draw)" '' "$answer" || TUI_ANSWER=0
+      tui_select 'Обновление zator и zapret2' "$(_deploy_update_menu_draw)" '' "$answer" '' '' '' '0 6' || TUI_ANSWER=0
       answer=$TUI_ANSWER
     else
       clear -x
@@ -1583,7 +1583,7 @@ $i. $tar_file"
         pause_enter
         ;;
       6)
-        ui_menu_read "Источник zapret2" _deploy_zapret2_source_draw 0 ""
+        ui_menu_read "Источник zapret2" _deploy_zapret2_source_draw 0 "" '0'
         ans=$MENU_ANSWER
         case "$ans" in
           1)

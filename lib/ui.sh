@@ -40,7 +40,7 @@ ui_delete_confirm() {
 ui_menu_read() {
   local menu_title="$1" menu_render="$2" previous="${3:-}"
   if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then
-    tui_select "$menu_title" "$("$menu_render")" '' "$previous" || TUI_ANSWER=0
+    tui_select "$menu_title" "$("$menu_render")" '' "$previous" '' '' '' "${5:-}" || TUI_ANSWER=0
     MENU_ANSWER=$TUI_ANSWER
   else
     "$menu_render"

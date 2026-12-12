@@ -975,6 +975,7 @@ strategies_submenu() {
   # пункт 12.
   ORCH_ACTIVE_SCOPE="default"
   if [ "$(client_scope_mode_text)" = "включен" ]; then
+    if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then tui_restore; fi
     if client_scopes_ask_scope_for_strategies; then
       ORCH_ACTIVE_SCOPE="$CLIENT_SCOPE_ASK_RESULT"
     else
@@ -1005,7 +1006,7 @@ strategies_submenu() {
     dns_state="$MENU_DNS_DESINC"
     [ "$dns_state" = "Выключен" ] && dns_disabled=1 || dns_disabled=0
 
-    ui_menu_read "Управление стратегиями" _strategies_submenu_draw "${ans:-}"
+    ui_menu_read "Управление стратегиями" _strategies_submenu_draw "${ans:-}" '' '0 13 14'
     ans=$MENU_ANSWER
 
     if [ "$auto_enabled" = "1" ]; then
@@ -1107,6 +1108,7 @@ strategies_submenu() {
         if type custom_strategies_submenu >/dev/null 2>&1; then
           custom_strategies_submenu
         else
+          if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then tui_restore; fi
           echo -e "${yellow}Модуль кастомных стратегий недоступен (обновите zator: п.5).${plain}"
           pause_enter
         fi
@@ -1149,7 +1151,7 @@ _domains_submenu_draw() {
 domains_submenu() {
   while true; do
     [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
-    ui_menu_read "Управление доменами" _domains_submenu_draw "${ans:-}"
+    ui_menu_read "Управление доменами" _domains_submenu_draw "${ans:-}" '' '0'
     ans=$MENU_ANSWER
 
     case "$ans" in
@@ -1211,7 +1213,7 @@ ports_submenu() {
   local cfg="/opt/zapret2/config"
   while true; do
     [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
-    ui_menu_read "Управление портами" _ports_submenu_draw "${ans:-}"
+    ui_menu_read "Управление портами" _ports_submenu_draw "${ans:-}" '' '0'
     ans=$MENU_ANSWER
 
     case "$ans" in
@@ -1253,7 +1255,7 @@ _flowoffload_submenu_draw() {
 flowoffload_submenu() {
   while true; do
     [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
-    ui_menu_read "FLOWOFFLOAD" _flowoffload_submenu_draw "${ans:-}"
+    ui_menu_read "FLOWOFFLOAD" _flowoffload_submenu_draw "${ans:-}" '' '0'
     ans=$MENU_ANSWER
 
     case "$ans" in
@@ -1323,7 +1325,7 @@ fwtype_submenu() {
     elif [ "$cur" != "iptables" ] && fwtype_iptables_available; then
       target="iptables"
     fi
-    ui_menu_read "Firewall (nftables/iptables)" _fwtype_submenu_draw "${ans:-}"
+    ui_menu_read "Firewall (nftables/iptables)" _fwtype_submenu_draw "${ans:-}" '' '0'
     ans=$MENU_ANSWER
 
     case "$ans" in
@@ -1405,7 +1407,7 @@ provider_submenu() {
 
   while true; do
     [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
-    ui_menu_read "Провайдер / подсказки" _provider_submenu_draw "${ans:-}"
+    ui_menu_read "Провайдер / подсказки" _provider_submenu_draw "${ans:-}" '' '0'
     ans=$MENU_ANSWER
 
     case "$ans" in
@@ -1486,7 +1488,7 @@ wireguard_submenu() {
       current_blob="$(sed -n -E 's#.*--blob=fakewgblob:@/opt/(zapret2|zator)/files/fake/([^[:space:]]+).*#\2#p' "$cfg" | head -n1)"
     fi
 
-    ui_menu_read "Настройки WireGuard" _wireguard_submenu_draw "${ans:-}"
+    ui_menu_read "Настройки WireGuard" _wireguard_submenu_draw "${ans:-}" '' '0'
     ans=$MENU_ANSWER
     if [ "$has_wg_block" -eq 0 ] && [ -n "$ans" ] && [ "$ans" != 0 ]; then
       ui_invalid_input
@@ -1684,11 +1686,12 @@ tls_blob_submenu() {
 
   while true; do
     sni_pool_cache_reset
+    sni_pool_cache_warm
     local sni_item=$((2 + ${#profiles[@]}))
     local sni_pool_item=$((sni_item + 1)) mode_item=$((sni_item + 2))
     local size_item=$((sni_item + 3)) blobs_item=$((sni_item + 4))
     if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then
-      tui_select "Блобы, клоны и SNI профилей" "$(_tls_blob_submenu_draw)" '' "${ans:-}" || TUI_ANSWER=0
+      tui_select "Блобы, клоны и SNI профилей" "$(_tls_blob_submenu_draw)" '' "${ans:-}" '' '' '' "0 $sni_item $sni_pool_item $mode_item $size_item $blobs_item" || TUI_ANSWER=0
       ans=$TUI_ANSWER
     else
       clear -x
@@ -1844,7 +1847,7 @@ sni_submenu() {
 
   while true; do
     [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
-    ui_menu_read "SNI клон-стратегий (невинные имена)" _sni_submenu_draw "${ans:-}"
+    ui_menu_read "SNI клон-стратегий (невинные имена)" _sni_submenu_draw "${ans:-}" '' '0'
     ans=$MENU_ANSWER
     if [ "$ans" = "0" ] || [ -z "$ans" ]; then
       return
@@ -2221,8 +2224,9 @@ sni_pool_submenu() {
 
   while true; do
     sni_pool_cache_reset
+    sni_pool_cache_warm
     [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
-    ui_menu_read "SNI-пул: наборы невинных имён с автосменой" _sni_pool_submenu_draw "${ans:-}"
+    ui_menu_read "SNI-пул: наборы невинных имён с автосменой" _sni_pool_submenu_draw "${ans:-}" '' '0'
     ans=$MENU_ANSWER
     if [ "$ans" = "0" ] || [ -z "$ans" ]; then
       return
@@ -2247,12 +2251,15 @@ sni_pool_submenu() {
 # [clone-solo] — клон ClientHello с одним SNI (пин sni_override или дефолт
 # www.google.com), [clone-pool] — клон с пулом (автосмена набора).
 fake_mode_profile_tag() {
-  local profile="$1"
-  if [ "$(sni_pool_mode_of "$profile")" != "clone" ]; then
+  local profile="$1" mode pin rows
+  sni_pool_mode_of "$profile" mode
+  if [ "$mode" != "clone" ]; then
     printf '[blob]'
     return 0
   fi
-  if [ -n "$(sni_pool_pin_of "$profile")" ] || [ -z "$(sni_pool_list "$profile")" ]; then
+  sni_pool_pin_of "$profile" pin
+  sni_pool_list "$profile" rows
+  if [ -n "$pin" ] || [ -z "$rows" ]; then
     printf '[clone-solo]'
   else
     printf '[clone-pool]'
@@ -2283,13 +2290,14 @@ fake_mode_sni_summary() {
 # «набор», детали в скобках) — жёлтым, само значение (имя набора / домен
 # пина / «свой список») — зелёным.
 fake_mode_sni_summary_colored() {
-  local profile="$1" pin d name mid rest
-  pin="$(sni_pool_pin_of "$profile")"
+  local profile="$1" pin d name rest rows mode pre base extra
+  sni_pool_pin_of "$profile" pin
   if [ -n "$pin" ]; then
     echo -e "${yellow}SNI: ${plain}${green}${pin}${plain}${yellow} (пин)${plain}"
     return 0
   fi
-  if [ -n "$(sni_pool_list "$profile")" ]; then
+  sni_pool_list "$profile" rows
+  if [ -n "$rows" ]; then
     d="$(sni_pool_display "$profile")"
     case "$d" in
       "набор "*"("*")")
@@ -2312,7 +2320,8 @@ fake_mode_sni_summary_colored() {
     esac
     return 0
   fi
-  if [ "$(sni_pool_mode_of "$profile")" = "clone" ]; then
+  sni_pool_mode_of "$profile" mode
+  if [ "$mode" = "clone" ]; then
     echo -e "${yellow}SNI: www.google.com (дефолт)${plain}"
   fi
   return 0
@@ -2435,7 +2444,7 @@ fake_mode_submenu() {
 
   while true; do
     [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
-    ui_menu_read "Режим фейков: классика / клоны" _fake_mode_submenu_draw "${ans:-}"
+    ui_menu_read "Режим фейков: классика / клоны" _fake_mode_submenu_draw "${ans:-}" '' '0'
     ans=$MENU_ANSWER
     if [ "$ans" = "0" ] || [ -z "$ans" ]; then
       return
@@ -2620,7 +2629,7 @@ clone_size_submenu() {
 
   while true; do
     [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
-    ui_menu_read "Размер клон-пакетов (лимит байт по профилям)" _clone_size_submenu_draw "${ans:-}"
+    ui_menu_read "Размер клон-пакетов (лимит байт по профилям)" _clone_size_submenu_draw "${ans:-}" '' '0'
     ans=$MENU_ANSWER
     if [ "$ans" = "0" ] || [ -z "$ans" ]; then
       return
@@ -3011,7 +3020,7 @@ advanced_settings_submenu() {
       quic_value="недоступно"; quic_color="yellow"
     fi
 
-    ui_menu_read "Дополнительные настройки" _advanced_settings_submenu_draw "${ans:-}"
+    ui_menu_read "Дополнительные настройки" _advanced_settings_submenu_draw "${ans:-}" '' '0 3'
     ans=$MENU_ANSWER
     case "$ans" in
       "1")
@@ -3269,7 +3278,7 @@ backup_submenu() {
   local count
   while true; do
     [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
-    ui_menu_read "Управление бэкапами" _backup_submenu_draw "${ans:-}"
+    ui_menu_read "Управление бэкапами" _backup_submenu_draw "${ans:-}" '' '0'
     ans=$MENU_ANSWER
 
     case "$ans" in
@@ -3392,7 +3401,7 @@ _beginner_guide_draw() {
 beginner_guide_menu() {
   if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then
     local tui_follow_initial=0
-    tui_select 'Не знаешь, с чего начать?' '' '' '' '' _beginner_guide_draw
+    tui_select 'Не знаешь, с чего начать?' '' '' '' '' _beginner_guide_draw '' '0'
   else
     clear -x
     _beginner_guide_draw

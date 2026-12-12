@@ -646,20 +646,26 @@ config_mode_text() {
 # одинарные кавычки, хвостовой комментарий и лишние пробелы. Полностью
 # закомментированная строка (#IFACE_WAN=...) значением не считается; берётся
 # последнее присваивание — его же увидит shell, который config source-ит.
+_CONFIG_IFACE_AWK='
+  function iface_value(v) {
+    sub(/^[[:space:]]*[^=]+=/, "", v)
+    sub(/[[:space:]]*#.*/, "", v)
+    sub(/^[[:space:]]*/, "", v); sub(/[[:space:]]*$/, "", v)
+    sub(/^["\047]/, "", v); sub(/["\047]$/, "", v)
+    gsub(/[[:space:]]+/, " ", v)
+    return v
+  }
+'
 config_get_iface_var() {
-  local cfg="${1:-}" var="$2" line
+  local cfg="${1:-}" var="$2"
 
   [ -n "$var" ] || return 0
   [ -n "$cfg" ] || { cfg="$(config_get_file 2>/dev/null)" || return 0; }
   [ -f "$cfg" ] || return 0
-  line="$(grep -E "^[[:space:]]*${var}=" "$cfg" 2>/dev/null | tail -n1)"
-  [ -n "$line" ] || return 0
-  printf '%s' "$line" | sed \
-    -e "s/^[[:space:]]*${var}=//" \
-    -e 's/[[:space:]]*#.*$//' \
-    -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
-    -e "s/^['\"]//" -e "s/['\"]$//" |
-    sed 's/[[:space:]][[:space:]]*/ /g'
+  awk -v key="$var" "$_CONFIG_IFACE_AWK"'
+    $0 ~ "^[[:space:]]*" key "=" { value = iface_value($0) }
+    END { printf "%s", value }
+  ' "$cfg"
   return 0
 }
 
@@ -779,9 +785,13 @@ config_update_pending() {
 # бинарника нет. Никогда не падает (вызывается из шапки меню и WebUI).
 zapret2_version_short() {
   local bin out v cache key
-  bin="${ZAPRET2_ROOT:-/opt/zapret2}/nfq2/nfqws2"
-  [ -x "$bin" ] || bin="$(command -v nfqws2 2>/dev/null)"
-  [ -n "$bin" ] || return 0
+  if [ "$#" -gt 0 ]; then
+    bin="$1"
+  else
+    bin="${ZAPRET2_ROOT:-/opt/zapret2}/nfq2/nfqws2"
+    [ -x "$bin" ] || bin="$(command -v nfqws2 2>/dev/null)"
+  fi
+  [ -x "$bin" ] || return 0
   # Кеш по mtime бинаря: запуск nfqws2 --version — тяжёлый форк (~0.3 с на
   # слабых роутерах), а версия меняется только при обновлении zapret2.
   # Шапка меню и state.cgi зовут это на каждом открытии.
@@ -791,7 +801,7 @@ zapret2_version_short() {
   # в путь к файлу - не менялся при обновлении бинаря, и шапка меню
   # вечно показывала версию с первого запуска. Фолбэк собирает тот же
   # размер.mtime средствами BusyBox (wc -c + date -r).
-  key="$(stat -c '%s.%Y' "$bin" 2>/dev/null)"
+  key="$(stat -L -c '%d:%i:%s:%y:%z' "$bin" 2>/dev/null)"
   [ -n "$key" ] || key="$(wc -c <"$bin" 2>/dev/null | tr -d ' ').$(date -r "$bin" +%s 2>/dev/null)"
   [ -n "$key" ] || key="$bin"
   if [ -f "$cache" ] && [ "$(head -n1 "$cache" 2>/dev/null)" = "$key" ]; then
@@ -833,6 +843,7 @@ menu_config_snapshot() {
   MENU_PORTS="дефолт"
   MENU_CONFIG_DATE="Неизвестно"
   MENU_CLIENT_SCOPE="выключен"
+  MENU_WAN_VAL=""
   MENU_PROFILE_MAX_1=0
   MENU_PROFILE_MAX_2=0
   MENU_PROFILE_MAX_3=0
@@ -853,7 +864,6 @@ menu_config_snapshot() {
 
   [ -n "$cfg" ] && [ -f "$cfg" ] || return 0
 
-  MENU_CONFIG_DATE="$(config_last_modified "$cfg")"
 
   local fwtype flowoffload mode_filter auto_mode has_skip has_filter_tcp
   local has_tls_maxru has_tls_default has_rst blob_file udp_games ports
@@ -868,7 +878,7 @@ menu_config_snapshot() {
   quic="" wg_state="" dns_on="" ports_tcp_full="" ports_udp_full=""
   _blob_mode=""
   _tmp="/tmp/z2r_menu_cfg_$$"
-  awk '
+  awk "$_CONFIG_IFACE_AWK"'
     function scan_strategies(line, num) {
       while (match(line, /strategy=[0-9]+/)) {
         num = substr(line, RSTART + 9, RLENGTH - 9) + 0
@@ -887,7 +897,30 @@ menu_config_snapshot() {
       if (pos_active && prof <= 10 && tplmax[imp] > posmax[prof]) posmax[prof] = tplmax[imp]
       if (fb_profile && tplmax[imp] > fbmax[fb_profile]) fbmax[fb_profile] = tplmax[imp]
     }
-    { sub(/\r$/, "") }
+    # Для DNS и CLIENT_SCOPE_ENABLE нужен первый исходный NFQWS2_PORTS_UDP /
+    # CLIENT_SCOPE_ENABLE, как в config_get_var. Остальные поля как прежде.
+    {
+      raw = $0
+      sub(/\r$/, "")
+      if (raw ~ /^[[:space:]]*IFACE_WAN=/) wan = iface_value(raw)
+      if (!date_seen && $0 ~ /^# Last modified:/) {
+        date_seen = 1; v = $0; sub(/^# Last modified:[[:space:]]*/, "", v)
+        if (v != "") print "_date=" v
+      }
+      if (!client_seen && raw ~ /^[[:space:]]*CLIENT_SCOPE_ENABLE=/) {
+        client_seen = 1; v = raw; sub(/^[[:space:]]*CLIENT_SCOPE_ENABLE=/, "", v)
+        if (v == "1") print "_client=1"
+      }
+      if (!dns_ports_seen && raw ~ /^[[:space:]]*NFQWS2_PORTS_UDP=/) {
+        dns_ports_seen = 1; dns_ports = raw; sub(/^[[:space:]]*NFQWS2_PORTS_UDP=/, "", dns_ports)
+      }
+      # Тот же диапазон, что у sed в config_mode_text dns_desync.
+      if (in_dns) {
+        if ($0 ~ /^[[:space:]]*--filter-udp=53[[:space:]]*$/) dns_on53 = 1
+        if ($0 ~ /^[[:space:]]*--skip[[:space:]]+--filter-udp=53[[:space:]]*$/) dns_skip53 = 1
+        if ($0 ~ /#Z2R_DNS_END/) in_dns = 0
+      } else if ($0 ~ /#Z2R_DNS_BEGIN/) { in_dns = 1; dns_exists = 1 }
+    }
     /^[[:space:]]*FWTYPE=/ {
       v = $0; sub(/^[[:space:]]*FWTYPE=/, "", v)
       print "_fwtype=" v
@@ -924,8 +957,7 @@ menu_config_snapshot() {
     /^[[:space:]]*#Z2R_QUIC443_END[[:space:]]*$/   { in_quic = 0; next }
     /^[[:space:]]*#Z2R_WG_BEGIN[[:space:]]*$/      { in_wg = 1; next }
     /^[[:space:]]*#Z2R_WG_END[[:space:]]*$/        { in_wg = 0; next }
-    /^[[:space:]]*#Z2R_DNS_BEGIN[[:space:]]*$/     { in_dns = 1; dns_exists = 1; next }
-    /^[[:space:]]*#Z2R_DNS_END[[:space:]]*$/       { in_dns = 0; next }
+    /^[[:space:]]*#Z2R_DNS_(BEGIN|END)[[:space:]]*$/ { next }
     {
       if (in_fb) {
         if ($0 ~ /^[[:space:]]*--skip([[:space:]]|$)/) print "_has_skip=1"
@@ -948,10 +980,7 @@ menu_config_snapshot() {
       if (match($0, /blob=fakewgblob:repeats=[0-9]+/)) {
         wg_repeats = substr($0, RSTART + 24, RLENGTH - 24) + 0
       }
-      if (in_dns) {
-        if ($0 ~ /^[[:space:]]*--filter-udp=53[[:space:]]*$/) dns_on53 = 1
-        if ($0 ~ /^[[:space:]]*--skip[[:space:]]+--filter-udp=53[[:space:]]*$/) dns_skip53 = 1
-      }
+
       if (inopt && $0 ~ /^[[:space:]]*--reasm-disable/) reasm = 1
       if ($0 ~ /--lua-desync=/ && $0 ~ /blob=maxru/ && $0 !~ /strategy=26/) print "_has_tls_maxru=1"
       if ($0 ~ /--lua-desync=/ && $0 ~ /blob=fake_default_tls/ && $0 !~ /strategy=26/) print "_has_tls_default=1"
@@ -1026,8 +1055,9 @@ menu_config_snapshot() {
       print "_wg_state=" (wg_skip ? 0 : (wg_on ? 1 : ""))
       print "_wg_blob=" wg_blob
       print "_wg_repeats=" wg_repeats
+      print "_wan=" wan
       if (!dns_exists) print "_dns_on="
-      else print "_dns_on=" ((dns_on53 && !dns_skip53 && ports_udp ~ /(^|,)53(,|$)/) ? 1 : 0)
+      else print "_dns_on=" ((dns_on53 && !dns_skip53 && dns_ports ~ /(^|,)53(,|$)/) ? 1 : 0)
       for (pid = 1; pid <= 10; pid++) {
         value = keymax[pid] + 0
         if (!value && (pid == 8 || pid == 9)) value = fbmax[pid] + 0
@@ -1039,6 +1069,9 @@ menu_config_snapshot() {
 
   while IFS='=' read -r _k _v; do
     case "$_k" in
+      _date) MENU_CONFIG_DATE="$_v" ;;
+      _client) MENU_CLIENT_SCOPE="включен" ;;
+      _wan) MENU_WAN_VAL="$_v" ;;
       _fwtype) fwtype="$_v" ;;
       _flowoffload) flowoffload="$_v" ;;
       _mode_filter) mode_filter="$_v" ;;
@@ -1139,10 +1172,6 @@ menu_config_snapshot() {
   if [ -n "$ports" ]; then
     MENU_PORTS="$ports"
   fi
-  if [ "$(config_get_var "$cfg" CLIENT_SCOPE_ENABLE 2>/dev/null || printf 0)" = "1" ]; then
-    MENU_CLIENT_SCOPE="включен"
-  fi
-  MENU_DNS_DESINC="$(config_mode_text dns_desync "$cfg")"
   return 0
 }
 

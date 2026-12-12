@@ -29,7 +29,7 @@ tui_unlock() {
 
 tui_can_start() {
   [[ -t 0 && -t 1 && -n ${TERM:-} && $TERM != dumb ]] &&
-    command -v stty >/dev/null 2>&1 && stty -g >/dev/null 2>&1
+    command -v stty >/dev/null 2>&1
 }
 
 tui_size() {
@@ -50,8 +50,32 @@ tui_mouse_mode() {
 tui_restore() {
   [[ ${tui_active:-0} == 1 ]] || return 0
   tui_active=0
+  tui_console_epoch=$((${tui_console_epoch:-0}+1))
   printf '\e[?1006l\e[?1000l\e[0m\e[?7h\e[?25h\e[?1049l'
   stty "$tui_saved" 2>/dev/null || true
+  trap - INT TERM HUP WINCH
+}
+
+tui_session_signal() {
+  if [[ ${tui_selecting:-0} == 1 ]]; then tui_signal=$1; else exit "$1"; fi
+}
+
+tui_session_resume() {
+  [[ ${tui_active:-0} == 0 ]] || return 0
+  tui_can_start || return 1
+  tui_saved=$(stty -g 2>/dev/null) && tui_size || return 1
+  tui_signal=0 tui_resize=0
+  trap 'tui_restore; tui_unlock' EXIT
+  # Во время read сначала даём Bash восстановить состояние ввода.
+  trap 'tui_session_signal 130' INT
+  trap 'tui_session_signal 143' TERM
+  trap 'tui_session_signal 129' HUP
+  trap 'tui_resize=1' WINCH
+  tui_active=1
+  stty -echo -icanon min 1 time 0 2>/dev/null || { tui_restore; return 1; }
+  tui_previous=()
+  printf '\e[?1049h\e[?25l\e[?7l\e[2J'
+  tui_mouse_mode
 }
 
 # Терминальные строки не являются разметкой. Разрешены ASCII и кириллица
@@ -397,6 +421,46 @@ tui_submenu_view() {
   tui_hitbox "$((w-7))" "$tui_rows" "$((w+1))" "$tui_rows" back
 }
 
+tui_dashboard_header() {
+  local row=4 col=4 art_end=4 limit=$((bottom-6)) i label ink
+  if (( side_w && limit > bottom-11 )); then limit=$((bottom-11)); fi
+  # На обычном терминале Дейв и сводка занимают одни и те же строки.
+  if (( tui_cols >= 72 && tui_rows >= 22 && ${#tui_art[@]} )); then
+    tui_label 3 4 24 'Черепашка Дейв' '' "$tui_accent"
+    for label in "${tui_art[@]}"; do
+      tui_label "$art_end" 4 24 "$label" '' "$tui_accent"
+      art_end=$((art_end+1))
+    done
+    col=30
+  fi
+  for i in 2 9 10 11; do
+    label=${tui_info[i]:-}
+    [[ -n $label ]] || continue
+    (( row <= limit )) || break
+    if (( i == 2 )); then label="Конфиг: ${label#Версия config: }"; fi
+    tui_label "$row" "$col" "$((w-col+1))" "$label" '' "$tui_info_ink"
+    row=$((row+1))
+  done
+  if (( col != 4 && row < art_end )); then
+    label="${tui_summary%% | *}  |  ${tui_info[7]:-}"
+    tui_label "$row" "$col" "$((w-col+1))" "$label" '' "$tui_muted"
+    row=$art_end
+  fi
+  for ((i=12; i<${#tui_info[@]} && row<=limit; i++)); do
+    label=${tui_info[i]}
+    [[ -n $label ]] || continue
+    case $label in *'Ошибки nfqws2:'*) ink=$tui_bad ;; *) ink=$tui_warn ;; esac
+    tui_label "$row" 4 "$((w-3))" "$label" '' "$ink"
+    row=$((row+1))
+  done
+  if (( col == 4 && row <= limit )); then
+    label="${tui_summary%% | *}  |  ${tui_info[7]:-}"
+    tui_label "$row" 4 "$((w-3))" "$label" '' "$tui_muted"
+    row=$((row+1))
+  fi
+  y=$row
+}
+
 # Слои, не зависящие от выделения: рамки, заголовок, системная сводка.
 tui_pilot_static() {
   local row col i status total rr badge_w label title brand
@@ -413,18 +477,9 @@ tui_pilot_static() {
   tui_label 2 "$((4+${#brand}))" "$((w-${#brand}-12))" "$title" "$tui_surface" "$tui_bold"
 
 
-  if (( y == 7 )); then
-    case $tui_concept in
-      main)
-        badge_w=$(((w-2)/3)); col=2; status=${tui_summary%% | *}
-        tui_box "$col" 4 "$badge_w" 3 'zapret2' ''; tui_tone "$status"
-        tui_label 5 "$((col+2))" "$((badge_w-4))" "${status#*: }" '' "$tui_ink"
-        col=$((col+badge_w+1)); tui_box "$col" 4 "$badge_w" 3 'Авторотация' ''
-        status=${tui_info[7]#Авторотация: }; tui_tone "$status"
-        tui_label 5 "$((col+2))" "$((badge_w-4))" "$status" '' "$tui_ink"
-        col=$((col+badge_w+1)); badge_w=$((w-col+2)); tui_box "$col" 4 "$badge_w" 3 'Конфигурация' ''
-        label=${tui_info[2]#Версия config: }; tui_label 5 "$((col+2))" "$((badge_w-4))" "${label%% *}" '' "$tui_info_ink" ;;
-      progress)
+  if (( tui_dashboard )); then
+    tui_dashboard_header
+  elif (( y == 7 )); then
         tui_box 2 4 "$w" 3 'Сводка прогона' ''
         status=''; total=''
         for label in "${tui_labels[@]}"; do
@@ -436,8 +491,7 @@ tui_pilot_static() {
           esac
         done
         if [[ -n $total ]]; then tui_bar "$rr"; status+="   $tui_bar_text  $total   $rr%"; fi
-        tui_label 5 4 "$((w-4))" "$status" '' "$tui_info_ink" ;;
-    esac
+        tui_label 5 4 "$((w-4))" "$status" '' "$tui_info_ink"
   fi
   label='Меню действий'
   if [[ $tui_concept == progress ]]; then label='Журнал прогона'; fi
@@ -494,16 +548,20 @@ tui_pilot_view() {
     menu_w=$((w-side_w-2))
   fi
   (( tui_rows >= 17 )) || y=4
-  inner=$((menu_w-4)); sx=$((menu_w+4)); tui_window=$((bottom-y-2))
+  inner=$((menu_w-4)); sx=$((menu_w+4))
+  if (( ${#tui_static[@]} )); then
+    y=$tui_main_top
+  else
+    tui_pilot_static
+    if (( tui_dashboard )); then tui_main_top=$y; tui_static=("${frame[@]}"); fi
+  fi
+  tui_window=$((bottom-y-2))
   tui_scroll_to_index
   for ((i=0; i<tui_count; i++)); do
     [[ -n ${tui_ids[i]} ]] || continue
     count=$((count+1)); (( i > tui_index )) || ordinal=$count
   done
-  if (( ! ${#tui_static[@]} )); then
-    tui_pilot_static
-    if (( tui_dashboard )); then tui_static=("${frame[@]}"); fi
-  fi
+
   tui_label 2 "$((w-7))" 10 "$ordinal / $count" "$tui_surface" "$tui_muted"
   for ((i=0; i<tui_window; i++)); do
     idx=$((tui_offset+i)); (( idx < tui_count )) || break
@@ -549,14 +607,6 @@ tui_pilot_view() {
       tui_box "$sx" "$row" "$side_w" "$((rr+2))" 'Выбрано' ''
       for ((i=0; i<rr; i++)); do tui_label "$((row+1+i))" "$col" "$badge_w" "${tui_lines[i]}" '' "$tui_muted"; done
     fi
-    row=$((row+rr+3)); rr=0
-    for ((i=9; i<${#tui_info[@]}; i++)); do
-      label=${tui_info[i]}; [[ -n $label ]] || continue
-      if (( ! rr && row+2 <= bottom )); then
-        tui_box "$sx" "$row" "$side_w" 3 'Уведомления' ''; rr=1
-        tui_tone "$label"; tui_label "$((row+1))" "$col" "$badge_w" "$label" '' "$tui_ink"
-      fi
-    done
   fi
   if (( tui_dashboard )); then
     case ${tui_ids[tui_index]} in 2) shelf='[22] Перезапустить zapret2'; action=alias22 ;; 4) shelf='[44] Удалить только zapret2'; action=alias44 ;; esac
@@ -681,6 +731,16 @@ tui_render() {
 
     if (( tui_detail )); then
       tui_wrap "${tui_labels[tui_index]}" "$((usable - 4))"
+      if (( tui_dashboard )); then
+        local -a details=("${tui_lines[@]}" '')
+        for label in "${tui_info[@]}"; do
+          [[ -n $label ]] || continue
+          tui_wrap "$label" "$((usable - 4))"
+          details+=("${tui_lines[@]}")
+        done
+        if (( ${#tui_art[@]} )); then details+=('' 'Черепашка Дейв' "${tui_art[@]}"); fi
+        tui_lines=("${details[@]}")
+      fi
       (( tui_detail_offset < ${#tui_lines[@]} - tui_window + 1 )) || tui_detail_offset=$((${#tui_lines[@]} - tui_window))
       (( tui_detail_offset >= 0 )) || tui_detail_offset=0
       for ((i=0; i<tui_window && i+tui_detail_offset<${#tui_lines[@]}; i++)); do
@@ -853,7 +913,11 @@ tui_read_key() {
     $'\177'|$'\b') tui_key=backspace ;;
     $'\r') tui_key=enter ;;
     $'\e')
-      if ! IFS= read -rsn1 -t 0.2 c; then tui_key=back; return 0; fi
+      if IFS= read -rsn1 -t "$tui_esc_wait" c; then :; else
+        rc=$?
+        if (( rc > 128 && ! tui_resize && ! tui_signal )); then tui_key=back; fi
+        return 0
+      fi
       case $c in '['|O) ;; *) return 0 ;; esac
       # Лимит защищает от управляющей последовательности без терминатора.
       while (( ${#seq} < 24 )) && IFS= read -rsn1 -t 0.2 c; do
@@ -945,13 +1009,8 @@ tui_load_rows() {
   [[ -n ${tui_ids[tui_index]} ]] || tui_index=$first
 }
 
-# Только главный экран: /proc через Bash, RAM и состояние — те же
-# источники, что в классике. Значения не опрашиваются при навигации.
-tui_dashboard_tick() {
-  local cpu_tag u n s idle io irq soft steal rest total free state i
-  tui_new_summary=$tui_summary
-  if pidof nfqws2 >/dev/null 2>&1; then state='запущен'; else state='остановлен'; fi
-  tui_new_summary="zapret2: $state | ${tui_summary#* | }"
+tui_cpu_sample() {
+  local cpu_tag u n s idle io irq soft steal rest total free
   if [[ -r /proc/stat ]] && read -r cpu_tag u n s idle io irq soft steal rest < /proc/stat && [[ $cpu_tag == cpu ]]; then
     total=$((u+n+s+idle+io+irq+soft+steal)); free=$((idle+io))
     if (( tui_cpu_total > 0 && total > tui_cpu_total && free >= tui_cpu_free )); then
@@ -959,8 +1018,23 @@ tui_dashboard_tick() {
     fi
     tui_cpu_total=$total; tui_cpu_free=$free
   fi
+}
+
+# Только главный экран: RAM и состояние — те же источники, что в классике.
+tui_dashboard_tick() {
+  local state i
+  if pidof nfqws2 >/dev/null 2>&1; then state='запущен'; else state='остановлен'; fi
+  tui_new_summary="zapret2: $state | ${tui_summary#* | }"
+  tui_cpu_sample
   tui_new_ram="RAM: $(platform_ram_text 2>/dev/null || echo неизвестно)"
   tui_clean "$tui_new_ram"; tui_new_ram=$tui_cleaned
+  tui_new_uptime="Аптайм: $(platform_uptime_text 2>/dev/null || echo неизвестно)"
+  if [[ -n ${tui_main_stats_at+x} ]]; then
+    tui_main_stats_at=$SECONDS
+    menu_service_state=$state
+    MENU_UPTIME=${tui_new_uptime#Аптайм: }
+    MENU_RAM=${tui_new_ram#RAM: }
+  fi
   for ((i=0; i<tui_count; i++)); do
     [[ ${tui_ids[i]} == 2 ]] || continue
     if [[ $state == запущен ]]; then
@@ -975,26 +1049,32 @@ tui_dashboard_tick() {
 # $2 — те же строки, что в классическом меню. Строки без одиночного
 # числового идентификатора (заголовки, сведения, диапазоны) не выбираются.
 # $4 — предыдущий пункт для сохранения фокуса после операции.
+# $7 — классический баннер главного меню (из него берём рисунок Дейва).
+# $8 — действия, которые не выводят текст и не читают обычный tty.
 tui_select() {
-  local tui_title="$1" tui_aliases=" ${5:-} " tui_summary='' tui_saved tui_active=0
+  local tui_title="$1" tui_aliases=" ${5:-} " tui_summary='' tui_selecting=1
+  local tui_esc_wait=${Z2R_TUI_ESC_TIMEOUT:-0.04}
+  [[ $tui_esc_wait =~ ^0\.[0-9]{1,3}$ && $tui_esc_wait =~ [1-9] ]] || tui_esc_wait=0.04
   local tui_dashboard=0 tui_detail=0 tui_detail_offset=0 tui_concept=''
   local tui_modal='' tui_modal_action='' tui_modal_focus=0
   local tui_base='' tui_panel='' tui_surface='' tui_info_ink='' tui_dark='' tui_accent_bg=''
   local tui_tl='+' tui_tr='+' tui_bl='+' tui_br='+' tui_v='|'
-  local tui_cols=0 tui_rows=0 tui_resize=0 tui_window=1 tui_utf8='я' tui_signal=0
+  local tui_window=1 tui_utf8='я'
   local tui_cleaned tui_cell_text tui_cell_rest tui_key tui_count=0 tui_index=0 tui_offset=0
   local tui_digits='' tui_search=0 tui_query='' tui_pressed='' old='' line i rc=0
-  local tui_pending=0 tui_stats_dirty=0
+  local tui_pending=0 tui_stats_dirty=0 tui_main_top=0
   local tui_reader="${6:-}" tui_follow=0 tui_tick=$SECONDS tui_snapshot="$2" refreshed
-  local tui_cpu_total=0 tui_cpu_free=0 tui_new_cpu='CPU: -' tui_new_summary tui_new_ram
+  local tui_cpu_total=0 tui_cpu_free=0 tui_new_cpu='CPU: -' tui_new_summary tui_new_ram tui_new_uptime
   local tui_reset=$'\e[0m' tui_bold=$'\e[1m' tui_selected=$'\e[1m'
   local tui_accent='' tui_muted='' tui_border='' tui_good='' tui_warn='' tui_bad=''
   local tui_h='-' tui_fill='#' tui_dot='*' tui_pointer='>' tui_chevron='>'
-  local -a tui_ids=() tui_labels=() tui_previous=() tui_hits=() tui_info=()
+  local -a tui_ids=() tui_labels=() tui_hits=() tui_info=()
   local -a tui_parts_source=() tui_parts_item=() tui_parts_chip=() tui_parts_arrow=()
-  local -a tui_static=() tui_row_source=() tui_row_body=()
+  local -a tui_static=() tui_row_source=() tui_row_body=() tui_art=()
   TUI_ANSWER=''
-  if ! tui_can_start || ! tui_size || ! tui_saved=$(stty -g 2>/dev/null); then
+  # Подстановка команд не должна менять tty активной родительской сессии.
+  [[ ${tui_active:-0} != 1 || ${TUI_SESSION_PID:-$BASHPID} == "$BASHPID" ]] || return 1
+  if [[ ! -t 0 || ! -t 1 || -z ${TERM:-} || $TERM == dumb ]]; then
     printf '%s\n' 'TUI: терминал недоступен. Запустите z2r без --tui.' >&2
     return 1
   fi
@@ -1014,35 +1094,33 @@ tui_select() {
   else tui_concept=submenu; fi
   if [[ -n $tui_concept ]]; then tui_mocha; fi
   if [[ -n $tui_reader ]]; then
-    tui_snapshot=$("$tui_reader") || return 1
+    tui_snapshot=$("$tui_reader") || { tui_restore; return 1; }
     tui_follow=${tui_follow_initial:-1}
   fi
-  tui_load_rows "$tui_snapshot" "${4:-}" || return 1
+  tui_load_rows "$tui_snapshot" "${4:-}" || { tui_restore; return 1; }
   if (( tui_follow )); then tui_index=$((tui_count - 1)); fi
   while IFS= read -r line; do
     tui_clean "${line:0:4096}"; tui_info+=("$tui_cleaned")
   done <<< "${3:-}"
   tui_summary=${tui_info[0]}
   if (( tui_dashboard )); then
-    tui_dashboard_tick
+    while IFS= read -r line; do
+      [[ $line == *'│'* ]] || continue
+      tui_clean "${line%%│*}"
+      tui_art+=("$tui_cleaned")
+    done <<< "${7:-}"
+    tui_cpu_sample
     tui_tick=$SECONDS
   fi
 
-  # Ловушки принадлежат только селектору; обычные обработчики работают
-  # после восстановления tty, со своими собственными ловушками.
-  trap 'tui_restore; tui_unlock' EXIT
-  # Bash read при сигнале сам восстанавливает tty. Не вызываем stty до
-  # возврата из read: иначе Bash затрёт восстановленные настройки.
-  trap 'tui_signal=130' INT
-  trap 'tui_signal=143' TERM
-  trap 'tui_signal=129' HUP
-  trap 'tui_resize=1' WINCH
-  tui_active=1
-  if ! stty -echo -icanon min 1 time 0 2>/dev/null; then
+  if ! tui_session_resume; then
+    printf '%s\n' 'TUI: не удалось настроить терминал. Классический интерфейс: z2r.' >&2
     rc=1
   else
-    printf '\e[?1049h\e[?25l\e[?7l\e[2J'
-    tui_mouse_mode
+    if (( tui_resize )); then
+      tui_resize=0
+      if tui_size; then tui_previous=(); printf '\e[2J'; fi
+    fi
     tui_render
     while (( ! tui_signal )); do
       # Не ждём таймер: если очередь ввода пуста, показываем результат сразу.
@@ -1064,8 +1142,10 @@ tui_select() {
       if (( tui_dashboard && SECONDS - tui_tick >= 5 )); then
         tui_tick=$SECONDS
         tui_dashboard_tick
-        if [[ $tui_new_summary != "$tui_summary" || $tui_new_ram != "${tui_info[4]}" || $tui_new_cpu != "${tui_info[5]}" ]]; then
-          tui_summary=$tui_new_summary; tui_info[4]=$tui_new_ram; tui_info[5]=$tui_new_cpu
+        if [[ $tui_new_summary != "$tui_summary" || $tui_new_uptime != "${tui_info[3]}" || \
+              $tui_new_ram != "${tui_info[4]}" || $tui_new_cpu != "${tui_info[5]}" ]]; then
+          tui_summary=$tui_new_summary; tui_info[0]=$tui_new_summary
+          tui_info[3]=$tui_new_uptime; tui_info[4]=$tui_new_ram; tui_info[5]=$tui_new_cpu
           tui_static=()
           tui_stats_dirty=1
         fi
@@ -1178,9 +1258,7 @@ tui_select() {
       fi
     done
   fi
-  tui_restore
-  trap - EXIT INT TERM HUP WINCH
-  [[ -z ${TUI_SESSION_LOCK:-} ]] || trap 'tui_unlock' EXIT
+  if (( rc || tui_signal )) || [[ " ${8:-} " != *" $TUI_ANSWER "* ]]; then tui_restore; fi
   (( ! tui_signal )) || exit "$tui_signal"
   return "$rc"
 }

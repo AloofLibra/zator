@@ -828,6 +828,15 @@ sni_pool_cache_reset() {
   _Z2R_MODE_SET=""
 }
 
+# Рендер меню захватывает stdout в subshell: заполняем кеш до захвата.
+sni_pool_cache_warm() {
+  sni_pool_pin_of ''
+  sni_pool_mode_of ''
+  sni_pool_list ''
+  sni_pool_policy_get ''
+  _z2r_sni_ensure
+} >/dev/null
+
 # Кеш-читалки пина (sni_override.tsv) и режима фейков (mode_override.tsv)
 # для экранов п.16: на слабых роутерах awk-форк на вызов × профили съедал
 # заметную долю секунды на каждый рендер меню.
@@ -841,7 +850,7 @@ sni_pool_pin_of() {
   while IFS= read -r row; do
     case "${row%%$'\t'*}" in "$1") out="${row#*$'\t'}"; break ;; esac
   done <<< "$_Z2R_SNI_PIN_ROWS"
-  [ -n "$out" ] && printf '%s\n' "$out"
+  if [ -n "${2:-}" ]; then printf -v "$2" '%s' "$out"; elif [ -n "$out" ]; then printf '%s\n' "$out"; fi
   return 0
 }
 
@@ -855,7 +864,7 @@ sni_pool_mode_of() {
   while IFS= read -r row; do
     case "${row%%$'\t'*}" in "$1") out="${row#*$'\t'}"; break ;; esac
   done <<< "$_Z2R_MODE_ROWS"
-  [ -n "$out" ] && printf '%s\n' "$out"
+  if [ -n "${2:-}" ]; then printf -v "$2" '%s' "$out"; elif [ -n "$out" ]; then printf '%s\n' "$out"; fi
   return 0
 }
 
@@ -1079,7 +1088,7 @@ sni_pool_list() {
     row="${row%$'\r'}"
     case "${row%%$'\t'*}" in "$1") out="${out}${row#*$'\t'}"$'\n' ;; esac
   done <<< "$_Z2R_SNI_POOL_ROWS"
-  [ -n "$out" ] && printf '%s' "$out"
+  if [ -n "${2:-}" ]; then printf -v "$2" '%s' "$out"; elif [ -n "$out" ]; then printf '%s' "$out"; fi
   return 0
 }
 
@@ -1088,7 +1097,8 @@ sni_pool_list() {
 # приводится к нижнему — как в lua/sni-pool.lua.
 sni_pool_effective() {
   local rows row name chunk out=""
-  rows="$(sni_pool_list "$1")"
+  _z2r_sni_ensure
+  sni_pool_list "$1" rows
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     case "$row" in
@@ -1257,7 +1267,7 @@ _z2r_sni_count_nonempty() {
 
 sni_pool_display() {
   local profile="$1" rows first name n pol raw_n
-  rows="$(sni_pool_list "$profile")"
+  sni_pool_list "$profile" rows
   if [ -z "$rows" ]; then
     printf 'нет пула (один SNI)'
     return 0
