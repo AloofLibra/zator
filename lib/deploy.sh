@@ -101,16 +101,32 @@ deploy_releases_base() {
 deploy_env_get() {
   # всегда rc=0, отсутствие файла = пустое значение: присваивания без защиты
   # не должны ронять вызывающий скрипт под set -e
-  local file="$1" key="$2" line
-  line="$(grep "^${key}=" "$file" 2>/dev/null | head -n 1)"
-  line=${line#*=}
-  line=${line#\"}
-  printf '%s' "${line%\"}"
+  local file="$1" key="$2" line deploy_value=''
+  # Короткие env-файлы меню: не запускать grep и head на каждое поле.
+  if [ -f "$file" ] && [ -r "$file" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        "$key="*)
+          line=${line#*=}
+          line=${line#\"}
+          deploy_value=${line%\"}
+          break ;;
+      esac
+    done 2>/dev/null < "$file" || :
+  fi
+  # Третий аргумент — имя переменной вызывающего кода: без $(...) и eval.
+  if [ -n "${3:-}" ]; then
+    IFS= read -r "$3" <<EOF
+$deploy_value
+EOF
+  else
+    printf '%s' "$deploy_value"
+  fi
   return 0
 }
 
-deploy_version_field() { deploy_env_get "$DEPLOY_VERSION_FILE" "$1"; }
-deploy_latest_field() { deploy_env_get "$DEPLOY_LATEST_FILE" "$1"; }
+deploy_version_field() { deploy_env_get "$DEPLOY_VERSION_FILE" "$@"; }
+deploy_latest_field() { deploy_env_get "$DEPLOY_LATEST_FILE" "$@"; }
 
 deploy_json_str() {
   sed -n "s/^.*\"$2\": *\"\([^\"]*\)\".*$/\1/p" "$1" | head -n1
@@ -1250,10 +1266,10 @@ deploy_reset_user_files() {
 
 # Переменные для шапки главного меню: даты zator/webui и уведомление об обновлении.
 deploy_menu_header() {
-  MENU_ZATOR_DATE="$(deploy_version_field ZATOR_DATE)"
-  MENU_WEBUI_DATE="$(deploy_version_field WEBUI_DATE)"
-  MENU_ZATOR_VERSION="$(deploy_version_field ZATOR_VERSION)"
-  MENU_DEPLOY_TRACKING="$(deploy_version_field TRACKING)"
+  deploy_version_field ZATOR_DATE MENU_ZATOR_DATE
+  deploy_version_field WEBUI_DATE MENU_WEBUI_DATE
+  deploy_version_field ZATOR_VERSION MENU_ZATOR_VERSION
+  deploy_version_field TRACKING MENU_DEPLOY_TRACKING
   [ -n "$MENU_ZATOR_DATE" ] || MENU_ZATOR_DATE="неизвестно"
   [ -n "$MENU_WEBUI_DATE" ] || MENU_WEBUI_DATE="неизвестно"
   [ -n "$MENU_DEPLOY_TRACKING" ] || MENU_DEPLOY_TRACKING="latest"
@@ -1274,24 +1290,26 @@ deploy_menu_header() {
   MENU_DEPLOY_NOTICE=""
   MENU_DEPLOY_SOURCE=""
   local mirror
-  mirror="$(deploy_env_get "$(deploy_sources_file)" RELEASES_MIRROR)"
+  deploy_env_get "$(deploy_sources_file)" RELEASES_MIRROR mirror
   if [ -n "$mirror" ]; then
     MENU_DEPLOY_SOURCE=", источник: ${plain}зеркало $(printf '%s' "$mirror" | sed 's#^[a-z]*://##; s#/.*##')${yellow}"
   fi
-  local zsha wsha lz lw lrel
-  zsha="$(deploy_version_field ZATOR_SHA)"
-  wsha="$(deploy_version_field WEBUI_SHA)"
-  lz="$(deploy_latest_field LATEST_ZATOR_SHA)"
-  lw="$(deploy_latest_field LATEST_WEBUI_SHA)"
+  local zsha wsha lz lw lrel release_date
+  deploy_version_field ZATOR_SHA zsha
+  deploy_version_field WEBUI_SHA wsha
+  deploy_latest_field LATEST_ZATOR_SHA lz
+  deploy_latest_field LATEST_WEBUI_SHA lw
   # номер релиза, к которому привязан rolling-latest (поле release в
   # latest.json); в старом кэше latest.env его нет — тогда только даты
-  lrel="$(deploy_latest_field LATEST_RELEASE)"
+  deploy_latest_field LATEST_RELEASE lrel
   if [ -n "$lz" ] && [ -n "$zsha" ] && [ "$zsha" != "$lz" ]; then
-    what="zator${lrel:+ $lrel} от $(deploy_latest_field LATEST_ZATOR_DATE)"
+    deploy_latest_field LATEST_ZATOR_DATE release_date
+    what="zator${lrel:+ $lrel} от $release_date"
   fi
   if [ "$has_webui" = 1 ] && [ -n "$lw" ] && [ -n "$wsha" ] && [ "$wsha" != "$lw" ]; then
     [ -n "$what" ] && what="$what, "
-    what="${what}Web-панель от $(deploy_latest_field LATEST_WEBUI_DATE)"
+    deploy_latest_field LATEST_WEBUI_DATE release_date
+    what="${what}Web-панель от $release_date"
   fi
   if [ -n "$what" ]; then
     if [ "$MENU_DEPLOY_TRACKING" != "latest" ]; then

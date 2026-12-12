@@ -62,6 +62,12 @@ def scenario(exit_key=None, sig=None, ascii_mode=False):
         nav = screen(master)
         assert b'\x1b[2J' not in nav and nav, nav
         if exit_key is not None:
+            # A queued wheel burst should not transmit every intermediate frame.
+            os.write(master, (b'\x1b[<65;8;5M\x1b[<64;8;5M') * 10 + b'\x1b[B')
+            burst = screen(master)
+            assert 0 < len(burst) <= 3 * len(nav), (len(burst), len(nav))
+            os.write(master, b'\x1b[A')
+            screen(master)
             # Navigate to Domains and transfer the terminal to a legacy prompt.
             assert b'\x1b[?1000h\x1b[?1006h' in first
             os.write(master, b'\x1b[<65;8;5M\x1b[<0;8;8M\x1b[<0;8;8m')
@@ -86,6 +92,32 @@ def scenario(exit_key=None, sig=None, ascii_mode=False):
         assert LEAVE in last and b'\x1b[?25h' in last, last
         assert termios.tcgetattr(slave) == original
         return len(first), len(nav)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        os.close(slave)
+        os.close(master)
+
+
+def scroll_click():
+    master, slave = pty.openpty()  # ty: ignore[missing-attribute]  # Linux only
+    resize(slave, 80, 24)
+    proc = subprocess.Popen(['bash', '-c', r'''
+        source lib/tui.sh || exit
+        for i in {1..36}; do printf -v line '%s. Строка %s\n' "$i" "$i"; items+=$line; done
+        tui_select 'Прокрутка' "$items" || exit
+        printf 'CHOICE=%s\n' "$TUI_ANSWER"
+    '''], cwd=ROOT, stdin=slave, stdout=slave, stderr=slave,
+        env=dict(os.environ, TERM='xterm-256color', LC_ALL='C.UTF-8', Z2R_TUI_MOUSE='1'))
+    try:
+        assert ENTER in screen(master, 0.6)
+        # End first scrolls to the last page. Two wheel-up events move the
+        # selection within it, not the page. A click must use that geometry.
+        os.write(master, b'\x1b[F' + b'\x1b[<64;8;5M' * 2 + b'\x1b[<0;8;4M\x1b[<0;8;4m')
+        result = screen(master, 0.6)
+        assert b'CHOICE=19' in result, result[-600:]
+        assert proc.wait(timeout=2) == 0
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -146,7 +178,7 @@ def gallery_frames(proc, master, slave, first, folder, name, marker):
     screen(master, 1.3)
 
 
-def installed_menu(root):
+def installed_menu(root, *, cols=80, rows=24, locale='C.UTF-8', benchmark=None):
     zator = root / 'zator'
     zapret = root / 'zapret2'
     libs = zator / 'z2r_lib'
@@ -177,15 +209,18 @@ def installed_menu(root):
         'R\tdone\t0\t0\t0\tdefault\t-\t12\t20\tsaved\n'
         'W\tyt\tYouTube\t1\t12\t20\t8\t2\t2\t-\t-\t1,5,9\t-\t9\n'
     )
-    env = dict(os.environ, TERM='xterm-256color', LC_ALL='C.UTF-8', PATH=f'{bin_dir}:{os.environ["PATH"]}',
+    env = dict(os.environ, TERM='xterm-256color', LC_ALL=locale, PATH=f'{bin_dir}:{os.environ["PATH"]}',
                ZATOR_ROOT=str(zator), ZAPRET2_ROOT=str(zapret), ORCH_DIR=str(orch),
                Z2R_SUPERSWEEP_DIR=str(root / 'no-active-sweep'), Z2R_SUPERSWEEP_ARCHIVE_DIR=str(report),
                Z2R_PROFILE_STATE_FILE=str(root / 'no-profile-lock'))
     master, slave = pty.openpty()
-    resize(slave, 80, 24)
+    resize(slave, cols, rows)
     original = termios.tcgetattr(slave)
     proc = subprocess.Popen(['bash', 'z2r.sh', '--tui'], cwd=ROOT, stdin=slave, stdout=slave, stderr=slave, env=env)
     try:
+        if benchmark:
+            benchmark(proc.pid, master, slave)
+            return
         first = screen(master, 3)
         assert ENTER in first and 'Главное меню'.encode() in first, first[-1000:]
         assert 'Управление аппаратным ускорением zapret2'.encode() in first
@@ -312,6 +347,7 @@ if __name__ == '__main__':
                          capture_output=True, timeout=3)
     assert out.returncode != 0 and b'TUI' in out.stderr and b'\x1b' not in out.stdout + out.stderr, out
     print('PTY frame / navigation bytes:', scenario(exit_key=b'q'))
+    scroll_click()
     for signo in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         scenario(sig=signo, ascii_mode=True)
     with tempfile.TemporaryDirectory() as tmp:

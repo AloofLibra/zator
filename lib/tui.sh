@@ -60,6 +60,7 @@ tui_clean() {
   local LC_ALL=C tui_src="$1" tui_match
   local tui_csi=$'\e''\[[0-?]*[ -/]*[@-~]'
   local tui_pair=$'^[\320\321][\200-\277]'
+  local tui_plain=$'^([ -~]|[\320\321][\200-\277])*$'
   tui_src=${tui_src//—/-}; tui_src=${tui_src//–/-}; tui_src=${tui_src//…/...}
   tui_src=${tui_src//→/->}; tui_src=${tui_src//⬆/!}; tui_src=${tui_src//·/|}
   tui_src=${tui_src//«/\"}; tui_src=${tui_src//»/\"}
@@ -67,6 +68,7 @@ tui_clean() {
     tui_match=${BASH_REMATCH[0]}
     tui_src=${tui_src/"$tui_match"/}
   done
+  if [[ $tui_src =~ $tui_plain ]]; then tui_cleaned=$tui_src; return; fi
   tui_cleaned=''
   while [[ -n $tui_src ]]; do
     if [[ $tui_src =~ ^[\ -~]+ ]]; then
@@ -86,25 +88,25 @@ tui_clean() {
 tui_cell() {
   local s="$1" width="$2" n=0 padding
   tui_cell_rest=''
-  if [[ ${#s} -ge width ]]; then
-    if [[ ${#tui_utf8} == 1 ]]; then
+  if [[ ${#tui_utf8} == 1 ]]; then
+    n=${#s}
+    if (( n > width )); then
       tui_cell_rest=${s:width}
       s=${s:0:width}
-      n=${#s}
-    else
-      local LC_ALL=C i=0
-      while (( i < ${#s} && n < width )); do
+      n=$width
+    fi
+  else
+    local LC_ALL=C lead=${s//[^$'\320\321']/} i=0
+    n=$((${#s} - ${#lead}))
+    if (( n > width )); then
+      n=0
+      while (( n < width )); do
         case ${s:i:1} in $'\320'|$'\321') i=$((i + 2)) ;; *) i=$((i + 1)) ;; esac
         n=$((n + 1))
       done
       tui_cell_rest=${s:i}
       s=${s:0:i}
     fi
-  elif [[ ${#tui_utf8} == 1 ]]; then
-    n=${#s}
-  else
-    local LC_ALL=C lead=${s//[^$'\320\321']/}
-    n=$((${#s} - ${#lead}))
   fi
   printf -v padding '%*s' "$((width - n))" ''
   tui_cell_text=$s$padding
@@ -144,8 +146,18 @@ tui_tone() {
 _TUI_MENU_ROW_RE='^[[:space:]]*([0-9]+)([.)][[:space:]]+|[[:space:]]+-[[:space:]]+)'
 
 tui_item_parts() {
-  local id=${tui_ids[$1]} text=${tui_labels[$1]}
-  tui_item='' tui_chip=''
+  local idx=$1 id=${tui_ids[$1]} text=${tui_labels[$1]}
+  if [[ ${tui_parts_source[idx]+x} && ${tui_parts_source[idx]} == "$text" ]]; then
+    tui_item=${tui_parts_item[idx]} tui_chip=${tui_parts_chip[idx]} tui_arrow=${tui_parts_arrow[idx]}
+    return
+  fi
+  tui_parse_item "$id" "$text"
+  tui_parts_source[idx]=$text tui_parts_item[idx]=$tui_item tui_parts_chip[idx]=$tui_chip tui_parts_arrow[idx]=$tui_arrow
+}
+
+tui_parse_item() {
+  local id=$1 text=$2
+  tui_item='' tui_chip='' tui_arrow=''
   [[ -n $id && -z $tui_reader ]] || { tui_item=$text; return; }
   if [[ $text =~ $_TUI_MENU_ROW_RE ]]; then
     text=${text:${#BASH_REMATCH[0]}}
@@ -268,6 +280,13 @@ tui_label() {
   tui_place "$1" "$2" "${tui_reset}${tui_panel}${5:-}${6:-}${tui_cell_text}"
 }
 
+tui_scroll_to_index() {
+  (( tui_index >= tui_offset )) || tui_offset=$tui_index
+  (( tui_index < tui_offset+tui_window )) || tui_offset=$((tui_index-tui_window+1))
+  (( tui_offset <= tui_count-tui_window )) || tui_offset=$((tui_count-tui_window))
+  (( tui_offset >= 0 )) || tui_offset=0
+}
+
 # Макет доменов: одна панель, спокойные разделители, без второй колонки.
 # Номера и обработчики берём из того же списка, что и в классическом меню.
 tui_domains_view() {
@@ -284,10 +303,7 @@ tui_domains_view() {
   # На 80×24 все группы и «Назад» помещаются вместе с разделителями.
   if (( tui_count + 5 <= bottom - 5 )); then extra=1; fi
   tui_window=$((bottom-5))
-  (( tui_index >= tui_offset )) || tui_offset=$tui_index
-  (( tui_index < tui_offset+tui_window )) || tui_offset=$((tui_index-tui_window+1))
-  (( tui_offset <= tui_count-tui_window )) || tui_offset=$((tui_count-tui_window))
-  (( tui_offset >= 0 )) || tui_offset=0
+  tui_scroll_to_index
   if (( extra )); then bottom=$((tui_count+10)); fi
   tui_box 2 4 "$w" "$((bottom-3))" '' '' "$tui_accent"
   for ((idx=tui_offset; idx<tui_count && row<bottom; idx++)); do
@@ -347,10 +363,7 @@ tui_submenu_view() {
   tui_label 2 2 7 ' ZATOR ' "$tui_accent_bg" "${tui_accent_bg:+$tui_dark}$tui_bold"
   tui_cell "$title" "$((w-8))"; tui_place 2 10 "${tui_reset}${tui_base}$tui_cell_text"
   tui_window=$((bottom-4))
-  (( tui_index >= tui_offset )) || tui_offset=$tui_index
-  (( tui_index < tui_offset+tui_window )) || tui_offset=$((tui_index-tui_window+1))
-  (( tui_offset <= tui_count-tui_window )) || tui_offset=$((tui_count-tui_window))
-  (( tui_offset >= 0 )) || tui_offset=0
+  tui_scroll_to_index
   (( bottom < tui_count+4 )) || bottom=$((tui_count+4))
   tui_box 2 3 "$w" "$((bottom-2))" '' '' "$tui_accent"
   for ((row=4,idx=tui_offset; row<bottom && idx<tui_count; row++,idx++)); do
@@ -384,31 +397,9 @@ tui_submenu_view() {
   tui_hitbox "$((w-7))" "$tui_rows" "$((w+1))" "$tui_rows" back
 }
 
-tui_pilot_view() {
-  local row col idx i seq mark label value ink action status total cr rr bg
-  local w=$((tui_cols-3)) menu_w side_w=0 sx y=7 bottom=$((tui_rows-2)) inner count=0 ordinal=0
-  local item_w badge_w shelf='' gap padding title brand
-  local tui_item tui_chip tui_arrow tui_ink tui_bar_text
-  local -a tui_lines=() keys=() captions=()
-  printf -v padding '%*s' "$((tui_cols-1))" ''
-  for ((row=1; row<=tui_rows; row++)); do frame[row]="${tui_reset}${tui_base}$padding"; done
-  if [[ $tui_concept == domains ]]; then tui_domains_view; return; fi
-  if [[ $tui_concept == submenu ]]; then tui_submenu_view; return; fi
-  menu_w=$w
-  if (( tui_cols >= 108 && tui_rows >= 26 )) && [[ $tui_concept != progress ]]; then
-    side_w=$((tui_cols / 3)); (( side_w <= 49 )) || side_w=49
-    menu_w=$((w-side_w-2))
-  fi
-  (( tui_rows >= 17 )) || y=4
-  inner=$((menu_w-4)); sx=$((menu_w+4)); tui_window=$((bottom-y-2))
-  (( tui_index >= tui_offset )) || tui_offset=$tui_index
-  (( tui_index < tui_offset+tui_window )) || tui_offset=$((tui_index-tui_window+1))
-  (( tui_offset <= tui_count-tui_window )) || tui_offset=$((tui_count-tui_window))
-  (( tui_offset >= 0 )) || tui_offset=0
-  for ((i=0; i<tui_count; i++)); do
-    [[ -n ${tui_ids[i]} ]] || continue
-    count=$((count+1)); (( i > tui_index )) || ordinal=$count
-  done
+# Слои, не зависящие от выделения: рамки, заголовок, системная сводка.
+tui_pilot_static() {
+  local row col i status total rr badge_w label title brand
   brand=' ZATOR '
   if (( tui_dashboard )); then
     label=${tui_info[1]#Версия zator: }
@@ -420,7 +411,7 @@ tui_pilot_view() {
   tui_label 2 2 "${#brand}" "$brand" "$tui_selected" "$tui_accent$tui_bold"
   # Оставляем несколько ячеек справа, чтобы счётчик не пересекал путь.
   tui_label 2 "$((4+${#brand}))" "$((w-${#brand}-12))" "$title" "$tui_surface" "$tui_bold"
-  tui_label 2 "$((w-7))" 10 "$ordinal / $count" "$tui_surface" "$tui_muted"
+
 
   if (( y == 7 )); then
     case $tui_concept in
@@ -458,36 +449,7 @@ tui_pilot_view() {
   else
     tui_label "$((y+1))" 4 "$inner" ' РЕЗУЛЬТАТЫ ПРОВЕРОК' "$tui_surface" "$tui_muted"
   fi
-  for ((i=0; i<tui_window; i++)); do
-    idx=$((tui_offset+i)); (( idx < tui_count )) || break
-    row=$((y+2+i)); label=${tui_labels[idx]}
-    if [[ -n $tui_reader ]]; then
-      tui_tone "$label"
-      if (( idx == tui_index && ! tui_follow )); then mark="$tui_pointer "; else mark='  '; fi
-      tui_label "$row" 4 "$inner" "$mark$label" '' "$tui_ink"
-      tui_hitbox 4 "$row" "$((menu_w-1))" "$row" "$idx"
-    elif [[ -z ${tui_ids[idx]} ]]; then
-      tui_label "$row" 4 "$inner" "  $label" '' "$tui_accent"
-    else
-      tui_arrow=''; tui_item_parts "$idx"
-      bg=''; mark=' '; ink=$tui_muted
-      if (( idx == tui_index )); then bg=$tui_selected; mark=$tui_pointer; ink=$tui_accent; fi
-      printf -v label '   %3s' "${tui_ids[idx]}"
-      tui_label "$row" 4 "$inner" '' "$bg"
-      tui_label "$row" 4 8 "$label" "$bg" "$ink"
-      # Номер и фон не затирают маркер в соседней ячейке.
-      tui_place "$row" 5 "${tui_reset}${tui_panel}${bg}${ink}${mark}"
-      item_w=$((inner-10)); ink=''
-      if (( tui_dashboard )) && [[ ${tui_ids[idx]} == 4 ]]; then ink=$tui_bad; fi
-      if (( tui_dashboard && inner >= 57 )); then
-        item_w=$((item_w-20)); tui_tone "$tui_chip"
-        tui_label "$row" "$((menu_w-19))" 17 "$tui_chip" "$bg" "$tui_ink"
-      fi
-      tui_label "$row" 13 "$item_w" "$tui_item" "$bg" "$ink"
-      [[ -z $tui_arrow ]] || tui_place "$row" "$((menu_w-1))" "${tui_reset}${tui_panel}${bg}${tui_muted}${tui_arrow}"
-      tui_hitbox 4 "$row" "$((menu_w-1))" "$row" "$idx"
-    fi
-  done
+
   if (( side_w )); then
     tui_box "$sx" "$y" "$side_w" 11 'Система' ''
     col=$((sx+2)); badge_w=$((side_w-4)); row=$((y+1))
@@ -508,6 +470,78 @@ tui_pilot_view() {
       else continue; fi
       tui_bar "$rr"; tui_label "$row" "$col" "$badge_w" "$label   $tui_bar_text" '' "$tui_info_ink"; row=$((row+1))
     done
+  fi
+}
+
+tui_pilot_view() {
+  local row col idx i mark label ink action rr bg slot prefix body chip tail
+  local w=$((tui_cols-3)) menu_w side_w=0 sx y=7 bottom=$((tui_rows-2)) inner count=0 ordinal=0
+  local item_w badge_w shelf='' padding
+  local tui_item tui_chip tui_arrow tui_ink tui_bar_text
+  local -a tui_lines=() keys=() captions=()
+  if (( ${#tui_static[@]} )); then
+    frame=("${tui_static[@]}")
+  else
+    printf -v padding '%*s' "$((tui_cols-1))" ''
+    frame[0]='' # плотный массив: копирование сохраняет номера строк
+    for ((row=1; row<=tui_rows; row++)); do frame[row]="${tui_reset}${tui_base}$padding"; done
+  fi
+  if [[ $tui_concept == domains ]]; then tui_domains_view; return; fi
+  if [[ $tui_concept == submenu ]]; then tui_submenu_view; return; fi
+  menu_w=$w
+  if (( tui_cols >= 108 && tui_rows >= 26 )) && [[ $tui_concept != progress ]]; then
+    side_w=$((tui_cols / 3)); (( side_w <= 49 )) || side_w=49
+    menu_w=$((w-side_w-2))
+  fi
+  (( tui_rows >= 17 )) || y=4
+  inner=$((menu_w-4)); sx=$((menu_w+4)); tui_window=$((bottom-y-2))
+  tui_scroll_to_index
+  for ((i=0; i<tui_count; i++)); do
+    [[ -n ${tui_ids[i]} ]] || continue
+    count=$((count+1)); (( i > tui_index )) || ordinal=$count
+  done
+  if (( ! ${#tui_static[@]} )); then
+    tui_pilot_static
+    if (( tui_dashboard )); then tui_static=("${frame[@]}"); fi
+  fi
+  tui_label 2 "$((w-7))" 10 "$ordinal / $count" "$tui_surface" "$tui_muted"
+  for ((i=0; i<tui_window; i++)); do
+    idx=$((tui_offset+i)); (( idx < tui_count )) || break
+    row=$((y+2+i)); label=${tui_labels[idx]}
+    if [[ -n $tui_reader ]]; then
+      tui_tone "$label"
+      if (( idx == tui_index && ! tui_follow )); then mark="$tui_pointer "; else mark='  '; fi
+      tui_label "$row" 4 "$inner" "$mark$label" '' "$tui_ink"
+      tui_hitbox 4 "$row" "$((menu_w-1))" "$row" "$idx"
+    elif [[ -z ${tui_ids[idx]} ]]; then
+      tui_label "$row" 4 "$inner" "  $label" '' "$tui_accent"
+    else
+      # Левый контент строки не зависит от её вертикальной позиции.
+      slot=$((2*idx + (idx == tui_index)))
+      if [[ ${tui_row_source[slot]:-} != "$label" ]]; then
+        tui_row_source[slot]=$label
+        tui_item_parts "$idx"
+        bg=''; mark=' '; ink=$tui_muted
+        if (( idx == tui_index )); then bg=$tui_selected; mark=$tui_pointer; ink=$tui_accent; fi
+        prefix=$tui_reset$tui_panel$bg
+        printf -v body '\e[4G%s%s %s %3s   ' "$prefix" "$ink" "$mark" "${tui_ids[idx]}"
+        item_w=$((inner-10)); chip='' tail=' '
+        if (( tui_dashboard && inner >= 57 )); then
+          item_w=$((item_w-20)); tui_tone "$tui_chip"
+          tui_cell "$tui_chip" 17
+          chip="$prefix  $tui_ink$tui_cell_text "
+        fi
+        ink=''; if (( tui_dashboard )) && [[ ${tui_ids[idx]} == 4 ]]; then ink=$tui_bad; fi
+        tui_cell "$tui_item" "$item_w"
+        if [[ -n $tui_arrow ]]; then tail=$tui_muted$tui_arrow; fi
+        tui_row_body[slot]=$body$prefix$ink$tui_cell_text$chip$prefix$tail
+      fi
+      frame[row]+=${tui_row_body[slot]}
+      tui_hitbox 4 "$row" "$((menu_w-1))" "$row" "$idx"
+    fi
+  done
+  if (( side_w )); then
+    col=$((sx+2)); badge_w=$((side_w-4))
     row=$((y+12))
     tui_wrap "${tui_labels[tui_index]}" "$badge_w"
     rr=${#tui_lines[@]}; (( rr <= bottom-row-1 )) || rr=$((bottom-row-1))
@@ -585,6 +619,7 @@ tui_render() {
   local usable=$((tui_cols - 1)) menu_w info_w=0 bottom col alias='' alias_label='' context ink
   local tui_item tui_chip tui_arrow tui_ink tui_bar_text
   local -a frame=() side=() tui_lines=()
+  tui_pending=0 tui_stats_dirty=0
   tui_hits=()
   if (( tui_cols < 40 || tui_rows < 12 )); then
     frame[1]='Zator TUI'
@@ -603,10 +638,7 @@ tui_render() {
     fi
     bottom=$((tui_rows - 3))
     tui_window=$((bottom - 3))
-    (( tui_index >= tui_offset )) || tui_offset=$tui_index
-    (( tui_index < tui_offset + tui_window )) || tui_offset=$((tui_index - tui_window + 1))
-    (( tui_offset <= tui_count - tui_window )) || tui_offset=$((tui_count - tui_window))
-    (( tui_offset >= 0 )) || tui_offset=0
+    tui_scroll_to_index
     for ((i=0; i<tui_count; i++)); do
       [[ -n ${tui_ids[i]} ]] || continue
       count=$((count + 1)); (( i > tui_index )) || ordinal=$count
@@ -799,12 +831,11 @@ tui_render() {
   fi
   for ((row=1; row<=tui_rows; row++)); do
     if [[ ${frame[row]:-} != "${tui_previous[row]:-}" ]]; then
-      printf -v seq '\e[%d;1H\e[2K%s' "$row" "${frame[row]:-}"
+      tui_previous[row]=${frame[row]:-}
+      printf -v seq '\e[%d;1H\e[2K%s' "$row" "${tui_previous[row]}"
       out+=$seq
     fi
   done
-  tui_previous=()
-  for row in "${!frame[@]}"; do tui_previous[row]=${frame[row]}; done
   [[ -z $out ]] || printf '%s' "$out"
 }
 
@@ -953,12 +984,15 @@ tui_select() {
   local tui_cols=0 tui_rows=0 tui_resize=0 tui_window=1 tui_utf8='я' tui_signal=0
   local tui_cleaned tui_cell_text tui_cell_rest tui_key tui_count=0 tui_index=0 tui_offset=0
   local tui_digits='' tui_search=0 tui_query='' tui_pressed='' old='' line i rc=0
+  local tui_pending=0 tui_stats_dirty=0
   local tui_reader="${6:-}" tui_follow=0 tui_tick=$SECONDS tui_snapshot="$2" refreshed
   local tui_cpu_total=0 tui_cpu_free=0 tui_new_cpu='CPU: -' tui_new_summary tui_new_ram
   local tui_reset=$'\e[0m' tui_bold=$'\e[1m' tui_selected=$'\e[1m'
   local tui_accent='' tui_muted='' tui_border='' tui_good='' tui_warn='' tui_bad=''
   local tui_h='-' tui_fill='#' tui_dot='*' tui_pointer='>' tui_chevron='>'
   local -a tui_ids=() tui_labels=() tui_previous=() tui_hits=() tui_info=()
+  local -a tui_parts_source=() tui_parts_item=() tui_parts_chip=() tui_parts_arrow=()
+  local -a tui_static=() tui_row_source=() tui_row_body=()
   TUI_ANSWER=''
   if ! tui_can_start || ! tui_size || ! tui_saved=$(stty -g 2>/dev/null); then
     printf '%s\n' 'TUI: терминал недоступен. Запустите z2r без --tui.' >&2
@@ -1011,12 +1045,17 @@ tui_select() {
     tui_mouse_mode
     tui_render
     while (( ! tui_signal )); do
+      # Не ждём таймер: если очередь ввода пуста, показываем результат сразу.
+      # При удержании клавиши/колеса ограничиваем размер пакета.
+      if (( tui_pending >= 24 )) || { (( tui_pending || tui_stats_dirty )) && ! read -t 0; }; then tui_render; fi
       tui_read_key
       (( ! tui_signal )) || break
       if (( tui_resize )); then
         tui_resize=0; tui_pressed=''
         if tui_size; then
           tui_previous=()
+          tui_parts_source=()
+          tui_static=() tui_row_source=() tui_row_body=()
           printf '\e[2J'
           tui_render
         fi
@@ -1027,7 +1066,8 @@ tui_select() {
         tui_dashboard_tick
         if [[ $tui_new_summary != "$tui_summary" || $tui_new_ram != "${tui_info[4]}" || $tui_new_cpu != "${tui_info[5]}" ]]; then
           tui_summary=$tui_new_summary; tui_info[4]=$tui_new_ram; tui_info[5]=$tui_new_cpu
-          tui_render
+          tui_static=()
+          tui_stats_dirty=1
         fi
       fi
       if (( tui_follow && ! tui_search && SECONDS - tui_tick >= 4 )); then
@@ -1042,7 +1082,13 @@ tui_select() {
       fi
       [[ -n $tui_key ]] || continue
       old="$tui_index/$tui_digits/$tui_search/$tui_query/$tui_follow"
-      if [[ $tui_key == '<'* ]]; then tui_mouse_event "$tui_key"; fi
+      if [[ $tui_key == '<'* ]]; then
+        # Клик должен видеть актуальные hitbox, колесо от них не зависит.
+        case $tui_key in
+          '<0;'*) if (( tui_pending )); then tui_render; fi ;;
+        esac
+        tui_mouse_event "$tui_key"
+      fi
       if [[ $tui_key == eof ]]; then rc=1; break; fi
       if (( tui_cols < 40 || tui_rows < 12 )); then
         case $tui_key in q|back) TUI_ANSWER=0; break ;; *) continue ;; esac
@@ -1125,7 +1171,11 @@ tui_select() {
             [[ -z $TUI_ANSWER ]] || break ;;
         esac
       fi
-      if [[ $old != "$tui_index/$tui_digits/$tui_search/$tui_query/$tui_follow" ]]; then tui_render; fi
+      if [[ $old != "$tui_index/$tui_digits/$tui_search/$tui_query/$tui_follow" ]]; then
+        # Откладываем только рисование, не изменения положения списка.
+        tui_scroll_to_index
+        tui_pending=$((tui_pending+1))
+      fi
     done
   fi
   tui_restore

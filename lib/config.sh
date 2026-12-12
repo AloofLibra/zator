@@ -737,15 +737,17 @@ platform_uptime_text() {
 }
 
 platform_ram_text() {
-  local total avail
-  total="$(awk '/^MemTotal:/{print int($2/1024); exit}' /proc/meminfo 2>/dev/null)"
-  avail="$(awk '/^MemAvailable:/{print int($2/1024); exit}' /proc/meminfo 2>/dev/null)"
-  [ -n "$avail" ] || avail="$(awk '/^MemFree:/{print int($2/1024); exit}' /proc/meminfo 2>/dev/null)"
-  if [ -n "$total" ] && [ -n "$avail" ]; then
-    printf '%s МБ, свободно %s МБ' "$total" "$avail"
-  else
-    printf 'неизвестно'
-  fi
+  awk '
+    /^MemTotal:/     { total = $2 }
+    /^MemFree:/      { free = $2 }
+    /^MemAvailable:/ { avail = $2 }
+    total != "" && avail != "" { exit }
+    END {
+      if (avail == "") avail = free
+      if (total != "" && avail != "") printf "%d МБ, свободно %d МБ", total/1024, avail/1024
+      else printf "неизвестно"
+    }
+  ' 2>/dev/null < /proc/meminfo || printf 'неизвестно'
 }
 
 config_last_modified() {

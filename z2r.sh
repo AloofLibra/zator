@@ -2577,7 +2577,7 @@ get_menu() {
     if [[ -s "$PREMIUM_TITLE_FILE" ]]; then
       TITLE_MENU_LINE="\n${pink}Титул:${plain} $(cat "$PREMIUM_TITLE_FILE")${yellow}\n"
     fi
-    local main_intro main_items tui_main_last='' tui_summary
+    local main_intro main_items tui_main_last='' tui_summary tui_platform=''
     local tui_confirm_all='Вы действительно хотите удалить zator и zapret2?'
     local tui_confirm_one='Вы действительно хотите удалить zapret2?'
     provider_init_once
@@ -2590,7 +2590,14 @@ get_menu() {
     _cfg_file="$(config_get_file 2>/dev/null)" || _cfg_file=""
     menu_config_snapshot "$_cfg_file"
     if type platform_summary_text >/dev/null 2>&1; then
-      MENU_PLATFORM="$(platform_summary_text)" || MENU_PLATFORM="неизвестно"
+      # Модель и прошивка не меняются при переходах по меню. Остальные
+      # данные по-прежнему перечитываем после действий и обновлений.
+      if [[ "$Z2R_TUI_MODE" == 1 && -n $tui_platform ]]; then
+        MENU_PLATFORM=$tui_platform
+      else
+        MENU_PLATFORM="$(platform_summary_text)" || MENU_PLATFORM="неизвестно"
+        tui_platform=$MENU_PLATFORM
+      fi
       MENU_UPTIME="$(platform_uptime_text)" || MENU_UPTIME="неизвестно"
       MENU_RAM="$(platform_ram_text)" || MENU_RAM="неизвестно"
     else
