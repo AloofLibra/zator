@@ -353,6 +353,17 @@ _custom_blobs_name_from_file() {
 
 # Выбор файла из custom_blob/. stdout — ТОЛЬКО имя файла (рендер в stderr);
 # 0/Enter/EOF — отмена (rc 0, пустой stdout).
+__custom_blobs_pick_file_draw() {
+  echo -e "${cyan}--- Файлы в $(custom_blobs_dir) ---${plain}"
+  echo ""
+  for f in "${files[@]}"; do
+    submenu_item "$i" "$f"
+    i=$((i + 1))
+  done
+  submenu_item "0" "Отмена"
+  echo ""
+}
+
 _custom_blobs_pick_file() {
   local files=() f i choice n
   while IFS= read -r f; do
@@ -366,15 +377,8 @@ _custom_blobs_pick_file() {
   fi
   while true; do
     i=1
-    echo -e "${cyan}--- Файлы в $(custom_blobs_dir) ---${plain}" >&2
-    echo "" >&2
-    for f in "${files[@]}"; do
-      submenu_item "$i" "$f" >&2
-      i=$((i + 1))
-    done
-    submenu_item "0" "Отмена" >&2
-    echo "" >&2
-    read -re -p "Ваш выбор: " choice || choice=""
+    ui_menu_read "Файл блоба" __custom_blobs_pick_file_draw "${choice:-}" >&2
+    choice=$MENU_ANSWER
     case "$choice" in ""|0) return 0 ;; esac
     case "$choice" in *[!0-9]*) ui_invalid_input >&2; continue ;; esac
     n="${#files[@]}"
@@ -407,20 +411,24 @@ _custom_blobs_ask_name() {
 }
 
 # Выбор существующей записи. stdout — ТОЛЬКО id; 0/Enter/EOF — отмена.
+__custom_blobs_pick_row_draw() {
+  echo -e "${cyan}--- Свои блобы ---${plain}"
+  echo ""
+  while IFS= read -r row; do
+    _custom_blobs_split "$row" || continue
+    n=$((n + 1))
+    submenu_item "$_CB_ID" "$_CB_NAME — $_CB_FILE"
+  done < <(custom_blobs_list)
+  submenu_item "0" "Отмена"
+  echo ""
+}
+
 _custom_blobs_pick_row() {
   local row choice n=0
   while true; do
     n=0
-    echo -e "${cyan}--- Свои блобы ---${plain}" >&2
-    echo "" >&2
-    while IFS= read -r row; do
-      _custom_blobs_split "$row" || continue
-      n=$((n + 1))
-      submenu_item "$_CB_ID" "$_CB_NAME — $_CB_FILE" >&2
-    done < <(custom_blobs_list)
-    submenu_item "0" "Отмена" >&2
-    echo "" >&2
-    read -re -p "Ваш выбор: " choice || choice=""
+    ui_menu_read "Выбор блоба" __custom_blobs_pick_row_draw "${choice:-}" >&2
+    choice=$MENU_ANSWER
     case "$choice" in ""|0) return 0 ;; esac
     case "$choice" in *[!0-9]*) ui_invalid_input >&2; continue ;; esac
     if custom_blobs_row "$choice" >/dev/null 2>&1; then
@@ -431,42 +439,45 @@ _custom_blobs_pick_row() {
   done
 }
 
+_custom_blobs_submenu_draw() {
+  echo -e "${cyan}--- Свои блобы (custom_blob) ---${plain}"
+  echo ""
+  echo -e "${yellow}Декларации --blob=ИМЯ:@файл дописываются в конфиг после штатных блобов${plain}"
+  echo -e "${yellow}(секция #Z2R_CUSTOM_BLOBS). Файлы кладите в:${plain}"
+  echo -e "${cyan}$(custom_blobs_dir)${plain}"
+  echo -e "${yellow}(scp или загрузка через веб-панель; каталог и список едут в бэкапах).${plain}"
+  echo -e "${yellow}Имя не должно совпадать со штатным. Смена имени правит ссылки${plain}"
+  echo -e "${yellow}в «Своих стратегиях». Вступает в силу после «Применить» (пункт 4).${plain}"
+  echo ""
+  if [ "$(custom_blobs_count)" = "0" ]; then
+    echo -e "${yellow}Деклараций нет.${plain}"
+  else
+    printf "${yellow}%-3s %-16s %-24s %-6s %s${plain}\n" "ID" "Имя" "Файл" "Ссыл." "Комментарий"
+    local row
+    while IFS= read -r row; do
+      _custom_blobs_split "$row" || continue
+      refs="$(custom_strategies_blob_ref_rows "$_CB_NAME")"
+      printf "%-3s %-16s %-24s %-6s %s\n" "$_CB_ID" "$_CB_NAME" "$_CB_FILE" "$refs" "$_CB_COMMENT"
+    done < <(custom_blobs_list)
+  fi
+  echo ""
+  submenu_item "1" "Добавить блоб (из файла каталога)"
+  submenu_item "2" "Изменить / переименовать"
+  submenu_item "3" "Удалить"
+  submenu_item "4" "Применить к конфигу"
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 custom_blobs_submenu() {
   local cfg="${ZAPRET2_ROOT:-/opt/zapret2}/config"
   [ -f "$cfg" ] || cfg="${ZAPRET2_ROOT:-/opt/zapret2}/config.default"
   local ans id name file comment row refs
 
   while true; do
-    clear -x
-    echo -e "${cyan}--- Свои блобы (custom_blob) ---${plain}"
-    echo ""
-    echo -e "${yellow}Декларации --blob=ИМЯ:@файл дописываются в конфиг после штатных блобов${plain}"
-    echo -e "${yellow}(секция #Z2R_CUSTOM_BLOBS). Файлы кладите в:${plain}"
-    echo -e "${cyan}$(custom_blobs_dir)${plain}"
-    echo -e "${yellow}(scp или загрузка через веб-панель; каталог и список едут в бэкапах).${plain}"
-    echo -e "${yellow}Имя не должно совпадать со штатным. Смена имени правит ссылки${plain}"
-    echo -e "${yellow}в «Своих стратегиях». Вступает в силу после «Применить» (пункт 4).${plain}"
-    echo ""
-    if [ "$(custom_blobs_count)" = "0" ]; then
-      echo -e "${yellow}Деклараций нет.${plain}"
-    else
-      printf "${yellow}%-3s %-16s %-24s %-6s %s${plain}\n" "ID" "Имя" "Файл" "Ссыл." "Комментарий"
-      local row
-      while IFS= read -r row; do
-        _custom_blobs_split "$row" || continue
-        refs="$(custom_strategies_blob_ref_rows "$_CB_NAME")"
-        printf "%-3s %-16s %-24s %-6s %s\n" "$_CB_ID" "$_CB_NAME" "$_CB_FILE" "$refs" "$_CB_COMMENT"
-      done < <(custom_blobs_list)
-    fi
-    echo ""
-    submenu_item "1" "Добавить блоб (из файла каталога)"
-    submenu_item "2" "Изменить / переименовать"
-    submenu_item "3" "Удалить"
-    submenu_item "4" "Применить к конфигу"
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " ans || ans=""
+    [ "${Z2R_TUI_MODE:-0}" = 1 ] || clear -x
+    ui_menu_read "Свои блобы (custom_blob)" _custom_blobs_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
     case "$ans" in
       "0"|"")
         return

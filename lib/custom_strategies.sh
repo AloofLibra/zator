@@ -1229,45 +1229,48 @@ custom_strategies_apply_live() {
 
 # --- подменю (п.1 -> 14) ------------------------------------------------------
 
+_custom_strategies_submenu_draw() {
+  echo -e "${cyan}--- Кастомные стратегии пользователя ---${plain}"
+  echo ""
+  echo -e "${yellow}Дописываются в конфиг после штатных стратегий блока; номера назначаются${plain}"
+  echo -e "${yellow}автоматически и смещаются при обновлениях, локи ремапятся сами.${plain}"
+  echo -e "${yellow}Изменения вступают в силу после перезапуска zapret2 (пункт 2 меню).${plain}"
+  echo ""
+  if [ "$(custom_strategies_count)" = "0" ]; then
+    echo -e "${yellow}Записей нет. Добавьте свою первую стратегию (например, QUIC-фейк) или${plain}"
+    echo -e "${yellow}импортируйте готовые строки --lua-desync=... :strategy=N — номера срежутся.${plain}"
+  else
+    printf "${yellow}%-3s %-4s %-4s %-4s %s${plain}\n" "ID" "Блок" "№" "Вкл" "Комментарий / стратегия"
+    local row
+    while IFS= read -r row; do
+      _custom_strats_split "$row" || continue
+      local onoff="да" no="-"
+      [ "$_CS_ENABLED" = "1" ] || onoff="${red}нет${plain}"
+      [ -n "$_CS_ASSIGNED" ] && no="$_CS_ASSIGNED"
+      printf "%-3s %-4s %-4s %-4s %s\n" "$_CS_ID" "$_CS_BLOCK" "$no" "$onoff" "$_CS_COMMENT"
+      printf "      ${cyan}%s${plain}\n" "$_CS_SPEC"
+    done < <(custom_strategies_list)
+  fi
+  echo ""
+  submenu_item "1" "Добавить ОДНУ стратегию"
+  submenu_item "2" "Изменить (spec/блок/комментарий)"
+  submenu_item "3" "Включить/выключить"
+  submenu_item "4" "Удалить"
+  submenu_item "5" "Импорт готовых строк"
+  submenu_item "6" "Применить к конфигу"
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 custom_strategies_submenu() {
   local cfg="${ZAPRET2_ROOT:-/opt/zapret2}/config"
   [ -f "$cfg" ] || cfg="${ZAPRET2_ROOT:-/opt/zapret2}/config.default"
   local ans id block spec comment enabled
 
   while true; do
-    clear -x
-    echo -e "${cyan}--- Кастомные стратегии пользователя ---${plain}"
-    echo ""
-    echo -e "${yellow}Дописываются в конфиг после штатных стратегий блока; номера назначаются${plain}"
-    echo -e "${yellow}автоматически и смещаются при обновлениях, локи ремапятся сами.${plain}"
-    echo -e "${yellow}Изменения вступают в силу после перезапуска zapret2 (пункт 2 меню).${plain}"
-    echo ""
-    if [ "$(custom_strategies_count)" = "0" ]; then
-      echo -e "${yellow}Записей нет. Добавьте свою первую стратегию (например, QUIC-фейк) или${plain}"
-      echo -e "${yellow}импортируйте готовые строки --lua-desync=... :strategy=N — номера срежутся.${plain}"
-    else
-      printf "${yellow}%-3s %-4s %-4s %-4s %s${plain}\n" "ID" "Блок" "№" "Вкл" "Комментарий / стратегия"
-      local row
-      while IFS= read -r row; do
-        _custom_strats_split "$row" || continue
-        local onoff="да" no="-"
-        [ "$_CS_ENABLED" = "1" ] || onoff="${red}нет${plain}"
-        [ -n "$_CS_ASSIGNED" ] && no="$_CS_ASSIGNED"
-        printf "%-3s %-4s %-4s %-4s %s\n" "$_CS_ID" "$_CS_BLOCK" "$no" "$onoff" "$_CS_COMMENT"
-        printf "      ${cyan}%s${plain}\n" "$_CS_SPEC"
-      done < <(custom_strategies_list)
-    fi
-    echo ""
-    submenu_item "1" "Добавить ОДНУ стратегию"
-    submenu_item "2" "Изменить (spec/блок/комментарий)"
-    submenu_item "3" "Включить/выключить"
-    submenu_item "4" "Удалить"
-    submenu_item "5" "Импорт готовых строк"
-    submenu_item "6" "Применить к конфигу"
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " ans || ans=""
+    [ "${Z2R_TUI_MODE:-0}" = 1 ] || clear -x
+    ui_menu_read "Кастомные стратегии пользователя" _custom_strategies_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
     case "$ans" in
       "0"|"") return ;;
       "1") _custom_add_flow ;;
@@ -1314,20 +1317,24 @@ custom_strategies_submenu() {
 
 # Выбор блока: stdout — ТОЛЬКО имя блока (меню ловит $(...)), весь рендер —
 # в stderr. Отмена (0/Enter/EOF) — return 0 с пустым stdout (дом-стиль orch_ask_*).
+__custom_pick_block_draw() {
+  echo -e "${cyan}--- Куда дописать стратегию ---${plain}"
+  echo ""
+  while IFS="$(printf '\t')" read -r b label _rest; do
+    submenu_item "$i" "$b — $label"
+    i=$((i + 1))
+  done < <(custom_strategies_blocks)
+  submenu_item "0" "Отмена"
+  echo ""
+}
+
 _custom_pick_block() {
   local choice i b label
   while true; do
     i=1
-    clear -x >&2
-    echo -e "${cyan}--- Куда дописать стратегию ---${plain}" >&2
-    echo "" >&2
-    while IFS="$(printf '\t')" read -r b label _rest; do
-      submenu_item "$i" "$b — $label" >&2
-      i=$((i + 1))
-    done < <(custom_strategies_blocks)
-    submenu_item "0" "Отмена" >&2
-    echo "" >&2
-    read -re -p "Ваш выбор: " choice || choice=""
+    [ "${Z2R_TUI_MODE:-0}" = 1 ] || clear -x >&2
+    ui_menu_read "Блок стратегии" __custom_pick_block_draw "${choice:-}" >&2
+    choice=$MENU_ANSWER
     case "$choice" in ""|0) return 0 ;; esac
     local n=0
     while IFS="$(printf '\t')" read -r b _rest; do

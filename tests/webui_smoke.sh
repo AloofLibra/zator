@@ -98,7 +98,7 @@ export PATH="$TMP_DIR/bin:$PATH"
 . "$REPO_DIR/lib/ui.sh"   # submenu_item / pause_enter
 
 # --- Извлечение webui-функций из монолита z2r.sh ---
-WEBUI_FNS="webui_start_service webui_stop_service webui_restart webui_status_text webui_status_human webui_heal_hint webui_print_urls webui_show_status webui_diagnostics webui_server_type webui_remove webui_submenu"
+WEBUI_FNS="webui_start_service webui_stop_service webui_restart webui_status_text webui_status_human webui_heal_hint webui_print_urls webui_show_status webui_diagnostics webui_server_type webui_remove _webui_submenu_draw webui_submenu"
 
 extract_fn() {
   sed -n "/^$1() {/,/^}/p" "$REPO_DIR/z2r.sh"

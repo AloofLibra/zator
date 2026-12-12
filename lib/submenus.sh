@@ -258,6 +258,16 @@ client_scopes_lan_ip_list() {
 
 # Ввод IP клиента: вручную или выбором из найденных устройств (ARP).
 # Результат — $CLIENT_SCOPE_ASK_IP. 1 — отмена.
+_client_scopes_arp_draw() {
+  local ip n=0
+  echo "Найденные устройства (ARP):"
+  while IFS= read -r ip; do
+    [ -n "$ip" ] || continue
+    n=$((n + 1))
+    submenu_item "$n" "$ip"
+  done <<< "$list"
+}
+
 client_scopes_ask_ip() {
   local ip ans list count
   while true; do
@@ -266,20 +276,14 @@ client_scopes_ask_ip() {
       0) return 1 ;;
       "")
         list="$(client_scopes_lan_ip_list)"
-        count=0
-        if [ -n "$list" ]; then
-          echo "Найденные устройства (ARP):"
-          while IFS= read -r ip; do
-            [ -n "$ip" ] || continue
-            count=$((count + 1))
-            submenu_item "$count" "$ip"
-          done <<< "$list"
-        fi
+        count=$(printf '%s\n' "$list" | awk 'NF {n++} END {print n+0}')
         if [ "$count" -eq 0 ]; then
           echo -e "${yellow}В ARP-таблице подходящих устройств не найдено — введите IP вручную.${plain}"
           continue
         fi
-        read -re -p "Выберите устройство (1..$count, 0 — ввести вручную): " ans || return 1
+        ui_menu_read 'Выберите устройство' _client_scopes_arp_draw 0 "Выберите устройство (1..$count, 0 — ввести вручную): "
+        ans=$MENU_ANSWER
+        [ -n "$ans" ] || return 1
         case "$ans" in
           0) continue ;;
           *)
@@ -373,28 +377,34 @@ client_scopes_ask_mark() {
 
 # Выбор scope для меню стратегий: существующий (default/mark:N) или создание
 # нового клиента IP → mark. Результат — $CLIENT_SCOPE_ASK_RESULT. 1 — отмена.
+_client_scopes_strategy_scope_draw() {
+  client_scopes_print_header
+  echo ""
+  local scope count=0
+  while IFS= read -r scope; do
+    [ -n "$scope" ] || continue
+    count=$((count + 1))
+    if [ "$scope" = "default" ]; then
+      submenu_item "$count" "default — все клиенты"
+    else
+      submenu_item "$count" "$scope"
+    fi
+  done <<< "$list"
+  extra=$((count + 1))
+  del=$((count + 2))
+  submenu_item "$extra" "Новый клиент (IP → mark)"
+  submenu_item "$del" "Удалить клиента"
+}
+
 client_scopes_ask_scope_for_strategies() {
   local list count extra del ans scope ip
   while true; do
-    clear -x
-    client_scopes_print_header
-    echo ""
+    [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
     list="$(client_scope_table | cut -f1)"
-    count=0
-    while IFS= read -r scope; do
-      [ -n "$scope" ] || continue
-      count=$((count + 1))
-      if [ "$scope" = "default" ]; then
-        submenu_item "$count" "default — все клиенты"
-      else
-        submenu_item "$count" "$scope"
-      fi
-    done <<< "$list"
-    extra=$((count + 1))
-    del=$((count + 2))
-    submenu_item "$extra" "Новый клиент (IP → mark)"
-    submenu_item "$del" "Удалить клиента"
-    read -re -p "Стратегии для клиента (1..$del, 0 — назад): " ans || return 1
+    count=$(printf '%s\n' "$list" | awk 'NF {n++} END {print n+0}')
+    extra=$((count + 1)); del=$((count + 2))
+    ui_menu_read "Стратегии для клиента" _client_scopes_strategy_scope_draw 0 "Стратегии для клиента (1..$del, 0 — назад): "
+    ans=$MENU_ANSWER
     case "$ans" in
       0) return 1 ;;
       "$del")
@@ -445,20 +455,29 @@ client_scopes_scope_label() {
 # Выбор профиля (1..7 — основные профили со стратегиями), с текущими локами.
 # $1 — scope, для которого показываем локи. Результат — $CLIENT_SCOPE_ASK_PROFILE.
 # 1 — отмена.
-client_scopes_ask_profile() {
-  local p max ans cfg hint
-  cfg="$(client_scopes_cfg)"
+_client_scopes_profile_draw() {
   for p in 1 2 3 4 5 6 7; do
     max="$(config_profile_max_strategy "$p" "$cfg" 2>/dev/null || echo 0)"
-    hint="$(_client_scopes_locks_hint "${1:-default}" "$p")"
+    hint="$(_client_scopes_locks_hint "$profile_scope" "$p")"
     if [ -n "$hint" ]; then
       submenu_item "$p" "$(config_profile_title "$p") [$max] — $hint"
     else
       submenu_item "$p" "$(config_profile_title "$p") [$max]"
     fi
   done
+}
+
+client_scopes_ask_profile() {
+  local p max ans cfg hint
+  cfg="$(client_scopes_cfg)"
+  local profile_scope="${1:-default}"
+  if [[ ${Z2R_TUI_MODE:-0} != 1 ]]; then _client_scopes_profile_draw; fi
   while true; do
-    read -re -p "Выберите профиль (1..7, 0 — назад): " ans || return 1
+    if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then
+      ui_menu_read 'Выберите профиль' _client_scopes_profile_draw; ans=$MENU_ANSWER
+    else
+      read -re -p "Выберите профиль (1..7, 0 — назад): " ans || return 1
+    fi
     if ui_is_number_in_range "$ans" 1 7; then
       CLIENT_SCOPE_ASK_PROFILE="$ans"
       return 0
@@ -483,6 +502,15 @@ _client_scopes_locks_hint() {
 # Выбор протокола. Если у профиля их несколько — можно оба сразу.
 # Результат — $CLIENT_SCOPE_ASK_PROTO (один протокол или список через пробел).
 # 1 — отмена.
+_client_scopes_proto_draw() {
+  i=1
+  for proto in $list; do
+    submenu_item "$i" "$proto"
+    i=$((i + 1))
+  done
+  submenu_item "$((n + 1))" "оба протокола"
+}
+
 client_scopes_ask_proto() {
   local list="$1" proto ans n=0 i=1
   for proto in $list; do n=$((n + 1)); done
@@ -490,14 +518,13 @@ client_scopes_ask_proto() {
     CLIENT_SCOPE_ASK_PROTO="$list"
     return 0
   fi
-  i=1
-  for proto in $list; do
-    submenu_item "$i" "$proto"
-    i=$((i + 1))
-  done
-  submenu_item "$((n + 1))" "оба протокола"
+  if [[ ${Z2R_TUI_MODE:-0} != 1 ]]; then _client_scopes_proto_draw; fi
   while true; do
-    read -re -p "Протокол (1..$((n + 1)), Enter - оба, 0 — назад): " ans || return 1
+    if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then
+      ui_menu_read 'Протокол' _client_scopes_proto_draw "$((n + 1))"; ans=$MENU_ANSWER
+    else
+      read -re -p "Протокол (1..$((n + 1)), Enter - оба, 0 — назад): " ans || return 1
+    fi
     if [ -z "$ans" ] || [ "$ans" = "$((n + 1))" ]; then
       CLIENT_SCOPE_ASK_PROTO="$list"
       return 0
@@ -661,6 +688,17 @@ client_scopes_clear_scope_locks() {
   return "$rc"
 }
 
+_client_scopes_remove_ip_draw() {
+  echo "В группе $scope несколько IP:"
+  local count=0 ip
+  for ip in $ips; do
+    count=$((count + 1))
+    submenu_item "$count" "$ip"
+  done
+  submenu_item "$((count + 1))" "Удалить всю группу (все IP и локи)"
+  submenu_item "$((count + 2))" "Сбросить локи группы (IP останутся)"
+}
+
 client_scopes_wizard_remove() {
   local scope ans ip was_enabled was_running=0 rc ips count choice rest
   client_scopes_print_table
@@ -684,15 +722,9 @@ client_scopes_wizard_remove() {
     count=$((count + 1))
   done
   if [ "$count" -gt 1 ]; then
-    echo "В группе $scope несколько IP:"
-    count=0
-    for ip in $ips; do
-      count=$((count + 1))
-      submenu_item "$count" "$ip"
-    done
-    submenu_item "$((count + 1))" "Удалить всю группу (все IP и локи)"
-    submenu_item "$((count + 2))" "Сбросить локи группы (IP останутся)"
-    read -re -p "Выберите действие (1..$((count + 2)), 0 — отмена): " choice || return 0
+    ui_menu_read "Удаление клиента: $scope" _client_scopes_remove_ip_draw 0 "Выберите действие (1..$((count + 2)), 0 — отмена): "
+    choice=$MENU_ANSWER
+    [ -n "$choice" ] || return 0
     case "$choice" in
       0) return 0 ;;
       "$((count + 2))")
@@ -784,17 +816,26 @@ client_scopes_wizard_remove() {
 }
 
 # Пункт 11: сводка состояния + мастера.
+_client_scopes_submenu_draw() {
+  client_scopes_print_header
+  client_scopes_print_table
+  submenu_item "1" "Добавить клиента (IP → mark)" ""
+  submenu_item "2" "Настроить клиента (lock)" ""
+  submenu_item "3" "Удалить клиента" ""
+  submenu_item "4" "Включить/выключить режим" ""
+  submenu_item "0" "Назад" ""
+}
+
 client_scopes_submenu() {
   while true; do
-    clear -x
-    client_scopes_print_header
-    client_scopes_print_table
-    submenu_item "1" "Добавить клиента (IP → mark)" ""
-    submenu_item "2" "Настроить клиента (lock)" ""
-    submenu_item "3" "Удалить клиента" ""
-    submenu_item "4" "Включить/выключить режим" ""
-    submenu_item "0" "Назад" ""
-    read -re -p "Ваш выбор: " ans || return || return=""
+    if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then
+      tui_select "Client scopes (Beta)" "$(_client_scopes_submenu_draw)" '' "${ans:-}" || TUI_ANSWER=0
+      ans=$TUI_ANSWER
+    else
+      clear -x
+      _client_scopes_submenu_draw
+      read -re -p "Ваш выбор: " ans || return || return=""
+    fi
     case "$ans" in
       1) client_scopes_wizard_add || true; pause_enter ;;
       2) client_scopes_wizard_lock || true; pause_enter ;;
@@ -879,6 +920,52 @@ client_scopes_toggle_mode() {
 }
 
 #функция меню "1. Сменить стратегии"
+_strategies_submenu_draw() {
+  echo -e "${cyan}--- Управление стратегиями ---${plain}"
+  if [ "$(client_scope_mode_text)" = "включен" ]; then
+    echo -e "${yellow}Клиент: $(client_scopes_scope_label "$ORCH_ACTIVE_SCOPE")${plain}"
+  fi
+  echo -e "${yellow}Выбор стратегии профиля (0 или Enter для выхода)${plain}"
+  echo -e "  Текущие стратегии [${strategies_status}]"
+  echo ""
+
+  if [ "$auto_enabled" = "1" ]; then
+    echo -e "${Fcyan}	1-4.${plain} ${red}Ручной выбор TCP-стратегий недоступен при авторотации${plain}"
+  else
+    submenu_item "1" "Профиль 1: TCP 443 (YouTube) [${MENU_PROFILE_MAX_1:-0}]" "tls" "$STRATEGY_STATE_YT_TLS"
+    submenu_item "2" "Профиль 2: TCP 443 (Googlevideo) [${MENU_PROFILE_MAX_2:-0}]" "tls" "$STRATEGY_STATE_GV_TLS"
+    submenu_item "3" "Профиль 3: TCP 443 (RKN) [${MENU_PROFILE_MAX_3:-0}]" "tls" "$STRATEGY_STATE_RKN_TLS"
+    submenu_item "4" "Профиль 4: TCP 443 (Discord) [${MENU_PROFILE_MAX_4:-0}]" "tls" "$STRATEGY_STATE_DS_TLS"
+  fi
+  submenu_item "5" "Профиль 5: UDP 443 (QUIC) [${MENU_PROFILE_MAX_5:-0}]" "udp" "$STRATEGY_STATE_YT_QUIC_UDP"
+  submenu_item "6" "Профиль 6: UDP Voice (Discord/STUN) [${MENU_PROFILE_MAX_6:-0}]" "udp" "$STRATEGY_STATE_VOICE_UDP"
+  if [ "$games_disabled" = "1" ]; then
+    echo -e "${Fcyan}	7.${plain} ${red}Профиль 7: UDP Games (1026-65531) [${MENU_PROFILE_MAX_7:-0}]${plain} ${red}[выключен — включите обход UDP, п.10]${plain}"
+  else
+    submenu_item "7" "Профиль 7: UDP Games (1026-65531) [${MENU_PROFILE_MAX_7:-0}]" "udp" "$STRATEGY_STATE_GAMES_UDP"
+  fi
+  if [ "$auto_enabled" = "1" ]; then
+    echo -e "${Fcyan}	8-9.${plain} ${red}Ручной выбор fallback недоступен при авторотации${plain}"
+  elif [ "$fb_disabled" = "1" ]; then
+    echo -e "${Fcyan}	8.${plain} ${red}Fallback TLS (безразборный блок)${plain} ${red}[выключен — включите безразборный режим, п.13]${plain}"
+    echo -e "${Fcyan}	9.${plain} ${red}Fallback HTTP (безразборный блок) [${MENU_PROFILE_MAX_9:-0}]${plain} ${red}[выключен — включите безразборный режим, п.13]${plain}"
+  else
+    submenu_item "8" "Fallback TLS (безразборный блок)" "" "$STRATEGY_STATE_FB_TLS"
+    submenu_item "9" "Fallback HTTP (безразборный блок) [${MENU_PROFILE_MAX_9:-0}]" "" "$STRATEGY_STATE_FB_HTTP"
+  fi
+  if [ "$dns_disabled" = "1" ]; then
+    echo -e "${Fcyan}	10.${plain} ${red}Профиль 10: DNS антиспуф UDP:53 [${MENU_PROFILE_MAX_10:-0}]${plain} ${red}[выключен — включите антиспуф DNS, п.8]${plain}"
+  else
+    submenu_item "10" "Профиль 10: DNS антиспуф UDP:53 [${MENU_PROFILE_MAX_10:-0}]" "udp" "$STRATEGY_STATE_DNS_UDP"
+  fi
+  submenu_item "11" "Авторотация TCP/HTTP [${auto_state}]"
+  submenu_item "12" "Суперавтопрогон: запуск / остановка"
+  submenu_item "13" "Суперавтопрогон: прогресс и последний результат"
+  submenu_item "14" "Кастомные стратегии пользователя"
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 strategies_submenu() {
   local SUBMENU_ITEM_INDENT=1
   # Client scopes (Beta): при включённом режиме сначала выбираем/создаём
@@ -895,7 +982,7 @@ strategies_submenu() {
     fi
   fi
   while true; do
-    clear -x
+    [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
     local strategies_status cfg
     get_orchestra_locks_info strategies_status
     cfg="$(config_get_file 2>/dev/null)" || cfg=""
@@ -918,51 +1005,8 @@ strategies_submenu() {
     dns_state="$MENU_DNS_DESINC"
     [ "$dns_state" = "Выключен" ] && dns_disabled=1 || dns_disabled=0
 
-    echo -e "${cyan}--- Управление стратегиями ---${plain}"
-    if [ "$(client_scope_mode_text)" = "включен" ]; then
-      echo -e "${yellow}Клиент: $(client_scopes_scope_label "$ORCH_ACTIVE_SCOPE")${plain}"
-    fi
-    echo -e "${yellow}Выбор стратегии профиля (0 или Enter для выхода)${plain}"
-    echo -e "  Текущие стратегии [${strategies_status}]"
-    echo -e 
-
-    if [ "$auto_enabled" = "1" ]; then
-      echo -e "${Fcyan}	1-4.${plain} ${red}Ручной выбор TCP-стратегий недоступен при авторотации${plain}"
-    else
-      submenu_item "1" "Профиль 1: TCP 443 (YouTube) [${MENU_PROFILE_MAX_1:-0}]" "tls" "$STRATEGY_STATE_YT_TLS"
-      submenu_item "2" "Профиль 2: TCP 443 (Googlevideo) [${MENU_PROFILE_MAX_2:-0}]" "tls" "$STRATEGY_STATE_GV_TLS"
-      submenu_item "3" "Профиль 3: TCP 443 (RKN) [${MENU_PROFILE_MAX_3:-0}]" "tls" "$STRATEGY_STATE_RKN_TLS"
-      submenu_item "4" "Профиль 4: TCP 443 (Discord) [${MENU_PROFILE_MAX_4:-0}]" "tls" "$STRATEGY_STATE_DS_TLS"
-    fi
-    submenu_item "5" "Профиль 5: UDP 443 (QUIC) [${MENU_PROFILE_MAX_5:-0}]" "udp" "$STRATEGY_STATE_YT_QUIC_UDP"
-    submenu_item "6" "Профиль 6: UDP Voice (Discord/STUN) [${MENU_PROFILE_MAX_6:-0}]" "udp" "$STRATEGY_STATE_VOICE_UDP"
-    if [ "$games_disabled" = "1" ]; then
-      echo -e "${Fcyan}	7.${plain} ${red}Профиль 7: UDP Games (1026-65531) [${MENU_PROFILE_MAX_7:-0}]${plain} ${red}[выключен — включите обход UDP, п.10]${plain}"
-    else
-      submenu_item "7" "Профиль 7: UDP Games (1026-65531) [${MENU_PROFILE_MAX_7:-0}]" "udp" "$STRATEGY_STATE_GAMES_UDP"
-    fi
-    if [ "$auto_enabled" = "1" ]; then
-      echo -e "${Fcyan}	8-9.${plain} ${red}Ручной выбор fallback недоступен при авторотации${plain}"
-    elif [ "$fb_disabled" = "1" ]; then
-      echo -e "${Fcyan}	8.${plain} ${red}Fallback TLS (безразборный блок)${plain} ${red}[выключен — включите безразборный режим, п.13]${plain}"
-      echo -e "${Fcyan}	9.${plain} ${red}Fallback HTTP (безразборный блок) [${MENU_PROFILE_MAX_9:-0}]${plain} ${red}[выключен — включите безразборный режим, п.13]${plain}"
-    else
-      submenu_item "8" "Fallback TLS (безразборный блок)" "" "$STRATEGY_STATE_FB_TLS"
-      submenu_item "9" "Fallback HTTP (безразборный блок) [${MENU_PROFILE_MAX_9:-0}]" "" "$STRATEGY_STATE_FB_HTTP"
-    fi
-    if [ "$dns_disabled" = "1" ]; then
-      echo -e "${Fcyan}	10.${plain} ${red}Профиль 10: DNS антиспуф UDP:53 [${MENU_PROFILE_MAX_10:-0}]${plain} ${red}[выключен — включите антиспуф DNS, п.8]${plain}"
-    else
-      submenu_item "10" "Профиль 10: DNS антиспуф UDP:53 [${MENU_PROFILE_MAX_10:-0}]" "udp" "$STRATEGY_STATE_DNS_UDP"
-    fi
-    submenu_item "11" "Авторотация TCP/HTTP [${auto_state}]"
-    submenu_item "12" "Суперавтопрогон: запуск / остановка"
-    submenu_item "13" "Суперавтопрогон: прогресс и последний результат"
-    submenu_item "14" "Кастомные стратегии пользователя"
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " ans || ans=""
+    ui_menu_read "Управление стратегиями" _strategies_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
 
     if [ "$auto_enabled" = "1" ]; then
       case "$ans" in
@@ -1080,30 +1124,33 @@ strategies_submenu() {
 
 # Подменю управления доменами (пункт 6 главного меню).
 # Объединяет работу с листом исключений netrogat.txt и кастомными доменами TCP_Custom.
+_domains_submenu_draw() {
+  echo -e "${cyan}--- Управление доменами ---${plain}"
+  echo ""
+  echo -e "${yellow}Исключения (netrogat.txt):${plain}"
+  submenu_item "1" "Добавить домен в исключения"
+  submenu_item "2" "Просмотр/удаление доменов"
+  echo ""
+  echo -e "${yellow}TCP_Custom (RKN-обработка):${plain}"
+  submenu_item "3" "Добавить домен в TCP_Custom (с/без подбора стратегии)"
+  submenu_item "4" "Просмотр/удаление доменов TCP_Custom (с номерами стратегий)"
+  echo ""
+  echo -e "${yellow}TCP_RKN_domains_by_substring (строки):${plain}"
+  submenu_item "5" "Добавить строку в TCP_RKN_domains_by_substring"
+  submenu_item "6" "Просмотр/удаление строк TCP_RKN_domains_by_substring"
+  echo ""
+  echo -e "${yellow}Исключения по подстрокам (netrogat_substrings.txt):${plain}"
+  submenu_item "7" "Добавить подстроку в netrogat_substrings"
+  submenu_item "8" "Просмотр/удаление подстрок netrogat_substrings"
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 domains_submenu() {
   while true; do
-    clear -x
-    echo -e "${cyan}--- Управление доменами ---${plain}"
-    echo ""
-    echo -e "${yellow}Исключения (netrogat.txt):${plain}"
-    submenu_item "1" "Добавить домен в исключения"
-    submenu_item "2" "Просмотр/удаление доменов"
-    echo ""
-    echo -e "${yellow}TCP_Custom (RKN-обработка):${plain}"
-    submenu_item "3" "Добавить домен в TCP_Custom (с/без подбора стратегии)"
-    submenu_item "4" "Просмотр/удаление доменов TCP_Custom (с номерами стратегий)"
-    echo ""
-    echo -e "${yellow}TCP_RKN_domains_by_substring (строки):${plain}"
-    submenu_item "5" "Добавить строку в TCP_RKN_domains_by_substring"
-    submenu_item "6" "Просмотр/удаление строк TCP_RKN_domains_by_substring"
-    echo ""
-    echo -e "${yellow}Исключения по подстрокам (netrogat_substrings.txt):${plain}"
-    submenu_item "7" "Добавить подстроку в netrogat_substrings"
-    submenu_item "8" "Просмотр/удаление подстрок netrogat_substrings"
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " ans || ans=""
+    [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
+    ui_menu_read "Управление доменами" _domains_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
 
     case "$ans" in
       "1")
@@ -1143,26 +1190,29 @@ domains_submenu() {
 # Подменю управления портами (пункт 20 главного меню).
 # Пользовательские порты добавляются в начало NFQWS2_PORTS_TCP/UDP.
 # TCP-порты дополнительно попадают в стратегию RKN; UDP-стратегии не меняются.
+_ports_submenu_draw() {
+  echo -e "${cyan}--- Управление портами ---${plain}"
+  echo ""
+  echo -e "${yellow}TCP:${plain} ${green}$(config_get_var "$cfg" NFQWS2_PORTS_TCP)${plain}"
+  echo -e "${yellow}UDP:${plain} ${green}$(config_get_var "$cfg" NFQWS2_PORTS_UDP)${plain}"
+  echo ""
+  echo -e "${yellow}TCP (добавляются в NFQWS2_PORTS_TCP и в стратегию RKN):${plain}"
+  submenu_item "1" "Добавить TCP порт(ы)"
+  submenu_item "2" "Просмотр/удаление TCP портов"
+  echo ""
+  echo -e "${yellow}UDP (добавляются только в NFQWS2_PORTS_UDP):${plain}"
+  submenu_item "3" "Добавить UDP порт(ы)"
+  submenu_item "4" "Просмотр/удаление UDP портов"
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 ports_submenu() {
   local cfg="/opt/zapret2/config"
   while true; do
-    clear -x
-    echo -e "${cyan}--- Управление портами ---${plain}"
-    echo ""
-    echo -e "${yellow}TCP:${plain} ${green}$(config_get_var "$cfg" NFQWS2_PORTS_TCP)${plain}"
-    echo -e "${yellow}UDP:${plain} ${green}$(config_get_var "$cfg" NFQWS2_PORTS_UDP)${plain}"
-    echo ""
-    echo -e "${yellow}TCP (добавляются в NFQWS2_PORTS_TCP и в стратегию RKN):${plain}"
-    submenu_item "1" "Добавить TCP порт(ы)"
-    submenu_item "2" "Просмотр/удаление TCP портов"
-    echo ""
-    echo -e "${yellow}UDP (добавляются только в NFQWS2_PORTS_UDP):${plain}"
-    submenu_item "3" "Добавить UDP порт(ы)"
-    submenu_item "4" "Просмотр/удаление UDP портов"
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " ans || ans=""
+    [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
+    ui_menu_read "Управление портами" _ports_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
 
     case "$ans" in
       "1")
@@ -1187,21 +1237,24 @@ ports_submenu() {
   done
 }
 
+_flowoffload_submenu_draw() {
+  echo -e "${cyan}--- FLOWOFFLOAD ---${plain}"
+  echo "Текущее состояние: $(config_get_var /opt/zapret2/config FLOWOFFLOAD 2>/dev/null)"
+  echo ""
+
+  submenu_item "1" "software (программное ускорение)"
+  submenu_item "2" "hardware (аппаратное NAT)"
+  submenu_item "3" "none (отключено)"
+  submenu_item "4" "donttouch (дефолт)"
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 flowoffload_submenu() {
   while true; do
-    clear -x
-    echo -e "${cyan}--- FLOWOFFLOAD ---${plain}"
-    echo "Текущее состояние: $(config_get_var /opt/zapret2/config FLOWOFFLOAD 2>/dev/null)"
-    echo ""
-
-    submenu_item "1" "software (программное ускорение)"
-    submenu_item "2" "hardware (аппаратное NAT)"
-    submenu_item "3" "none (отключено)"
-    submenu_item "4" "donttouch (дефолт)"
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " ans || ans=""
+    [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
+    ui_menu_read "FLOWOFFLOAD" _flowoffload_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
 
     case "$ans" in
       "1"|"2"|"3"|"4")
@@ -1227,6 +1280,23 @@ flowoffload_submenu() {
   done
 }
 
+_fwtype_submenu_draw() {
+  echo -e "${cyan}--- Firewall (nftables/iptables) ---${plain}"
+  echo "Текущий режим: $cur"
+  echo ""
+
+  echo -e "nftables: $nft_state"
+  echo -e "iptables: $ipt_state"
+  echo ""
+
+
+  if [ -n "$target" ]; then
+    submenu_item "1" "Переключить на $target"
+  fi
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 fwtype_submenu() {
   local cfg cur target nft_state ipt_state
   if ! cfg="$(get_config_file)"; then
@@ -1235,12 +1305,8 @@ fwtype_submenu() {
   fi
 
   while true; do
-    clear -x
-    echo -e "${cyan}--- Firewall (nftables/iptables) ---${plain}"
+    [ "${Z2R_TUI_MODE:-0}" = 1 ] || clear -x
     cur="$(config_get_var "$cfg" FWTYPE)"
-    echo "Текущий режим: $cur"
-    echo ""
-
     if fwtype_nft_available; then
       nft_state="${green}доступен${plain}"
     else
@@ -1251,24 +1317,14 @@ fwtype_submenu() {
     else
       ipt_state="${yellow}недоступен ($(fwtype_unavailable_reason iptables))${plain}"
     fi
-    echo -e "nftables: $nft_state"
-    echo -e "iptables: $ipt_state"
-    echo ""
-
     target=""
     if [ "$cur" != "nftables" ] && fwtype_nft_available; then
       target="nftables"
     elif [ "$cur" != "iptables" ] && fwtype_iptables_available; then
       target="iptables"
     fi
-
-    if [ -n "$target" ]; then
-      submenu_item "1" "Переключить на $target"
-    fi
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " ans || ans=""
+    ui_menu_read "Firewall (nftables/iptables)" _fwtype_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
 
     case "$ans" in
       "1")
@@ -1332,22 +1388,25 @@ tcp443_submenu() {
 done
 }
 
+_provider_submenu_draw() {
+  echo -e "${cyan}--- Провайдер / подсказки ---${plain}"
+  echo -e "Текущий провайдер: ${green}${PROVIDER_MENU}${plain}"
+  echo ""
+
+  submenu_item "1" "Указать провайдера вручную"
+  submenu_item "2" "Определить провайдера заново (сбросить кэш)"
+  submenu_item "3" "Обновить подсказки по статистике провайдера"
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 provider_submenu() {
   provider_init_once
 
   while true; do
-    clear -x
-    echo -e "${cyan}--- Провайдер / подсказки ---${plain}"
-    echo -e "Текущий провайдер: ${green}${PROVIDER_MENU}${plain}"
-    echo ""
-
-    submenu_item "1" "Указать провайдера вручную"
-    submenu_item "2" "Определить провайдера заново (сбросить кэш)"
-    submenu_item "3" "Обновить подсказки по статистике провайдера"
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " ans || ans=""
+    [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
+    ui_menu_read "Провайдер / подсказки" _provider_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
 
     case "$ans" in
       "1")
@@ -1386,6 +1445,25 @@ provider_submenu() {
 # Подменю настроек WireGuard (вызывается из пункта 19 "Дополнительные настройки").
 # Проверяет наличие блока стратегий WireGuard и объявления blob fakewgblob в конфиге.
 # Если их нет — предлагает обновить конфиг через пункт 5 главного меню.
+_wireguard_submenu_draw() {
+  echo -e "${cyan}--- Настройки WireGuard ---${plain}"
+  echo ""
+  if [ "$has_wg_block" -eq 0 ]; then
+    echo -e "${red}В конфиге не найден блок стратегий WireGuard или объявление blob fakewgblob.${plain}"
+    echo -e "${yellow}Обновите конфиг через пункт 5 главного меню, чтобы появились настройки WireGuard.${plain}"
+    echo ""
+  else
+    echo -e "${yellow}Стратегия WireGuard обнаружена в конфиге.${plain}"
+    echo -e "${yellow}Количество повторов (repeats): ${plain}${current_repeats:-не определено}"
+    echo -e "${yellow}Файл blob: ${plain}${current_blob:-не найден}"
+    echo ""
+    submenu_item "1" "Изменить количество повторов (repeats)"
+    submenu_item "2" "Сменить blob для WireGuard"
+  fi
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 wireguard_submenu() {
   while true; do
     local cfg="/opt/zapret2/config"
@@ -1394,7 +1472,7 @@ wireguard_submenu() {
     local current_blob=""
     local wg_block=""
 
-    clear -x
+    [ "${Z2R_TUI_MODE:-0}" = 1 ] || clear -x
     [ ! -f "$cfg" ] && cfg="/opt/zapret2/config.default"
 
     if [ -f "$cfg" ]; then
@@ -1408,40 +1486,12 @@ wireguard_submenu() {
       current_blob="$(sed -n -E 's#.*--blob=fakewgblob:@/opt/(zapret2|zator)/files/fake/([^[:space:]]+).*#\2#p' "$cfg" | head -n1)"
     fi
 
-    echo -e "${cyan}--- Настройки WireGuard ---${plain}"
-    echo ""
-
-    if [ "$has_wg_block" -eq 0 ]; then
-      echo -e "${red}В конфиге не найден блок стратегий WireGuard или объявление blob fakewgblob.${plain}"
-      echo -e "${yellow}Обновите конфиг через пункт 5 главного меню, чтобы появились настройки WireGuard.${plain}"
-      echo ""
-      submenu_item "0" "Назад"
-      echo ""
-      read -re -p "Ваш выбор: " ans || ans=""
-      case "$ans" in
-        "0"|"")
-          return
-          ;;
-        *)
-          ui_invalid_input
-          ;;
-      esac
+    ui_menu_read "Настройки WireGuard" _wireguard_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
+    if [ "$has_wg_block" -eq 0 ] && [ -n "$ans" ] && [ "$ans" != 0 ]; then
+      ui_invalid_input
       continue
     fi
-
-    [ -z "$current_repeats" ] && current_repeats="не определено"
-    [ -z "$current_blob" ] && current_blob="не найден"
-
-    echo -e "${yellow}Стратегия WireGuard обнаружена в конфиге.${plain}"
-    echo -e "${yellow}Количество повторов (repeats): ${plain}${current_repeats}"
-    echo -e "${yellow}Файл blob: ${plain}${current_blob}"
-    echo ""
-    submenu_item "1" "Изменить количество повторов (repeats)"
-    submenu_item "2" "Сменить blob для WireGuard"
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " ans || ans=""
     case "$ans" in
       "1")
         menu_action_wg_repeats || true
@@ -1491,6 +1541,38 @@ _tls_blob_list_files() {
   fi
 }
 
+_tls_blob_profile_pick_draw() {
+  cur="$(blob_override_get "$profile" "$cfg")"
+  if [ "$is_quic" = "1" ]; then
+    echo -e "${cyan}--- Профиль $profile ($title): QUIC Initial blob ---${plain}"
+  else
+    echo -e "${cyan}--- Профиль $profile ($title): TLS blob ---${plain}"
+  fi
+  echo ""
+  if [ -z "$cur" ]; then
+    if [ "$is_quic" = "1" ]; then
+      cur_display="из стратегий конфига (quic/stun/discord-блобы)"
+    else
+      cur_display="глобальный ($(config_tls_blob_menu_value "$cfg"))"
+    fi
+  else
+    cur_display="$cur"
+  fi
+  echo -e "${yellow}Сейчас: ${green}${cur_display}${plain}"
+  echo ""
+  submenu_item "1" "Как в стратегиях конфига (сброс переопределения)"
+  if [ "$is_quic" = "0" ]; then
+    submenu_item "2" "fake_default_tls (встроенный)"
+  fi
+  i="$first_file"
+  for f in "${files[@]}"; do
+    submenu_item "$i" "$f"
+    i=$((i+1))
+  done
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 tls_blob_profile_pick() {
   local profile="$1" title="$2" cfg="$3"
   local slot cur cur_display choice i f file first_file last_file
@@ -1500,45 +1582,13 @@ tls_blob_profile_pick() {
   slot="$(blob_override_slot "$profile")"
   while IFS= read -r f; do files+=("$f"); done < <(_tls_blob_list_files "$profile")
 
-  while true; do
-    clear -x
-    cur="$(blob_override_get "$profile" "$cfg")"
-    if [ "$is_quic" = "1" ]; then
-      echo -e "${cyan}--- Профиль $profile ($title): QUIC Initial blob ---${plain}"
-    else
-      echo -e "${cyan}--- Профиль $profile ($title): TLS blob ---${plain}"
-    fi
-    echo ""
-    if [ -z "$cur" ]; then
-      if [ "$is_quic" = "1" ]; then
-        cur_display="из стратегий конфига (quic/stun/discord-блобы)"
-      else
-        cur_display="глобальный ($(config_tls_blob_menu_value "$cfg"))"
-      fi
-    else
-      cur_display="$cur"
-    fi
-    echo -e "${yellow}Сейчас: ${green}${cur_display}${plain}"
-    echo ""
-    submenu_item "1" "Как в стратегиях конфига (сброс переопределения)"
-    first_file=2
-    if [ "$is_quic" = "0" ]; then
-      submenu_item "2" "fake_default_tls (встроенный)"
-      builtin_idx=2
-      first_file=3
-    else
-      builtin_idx=0
-    fi
-    i="$first_file"
-    for f in "${files[@]}"; do
-      submenu_item "$i" "$f"
-      i=$((i+1))
-    done
-    last_file=$(( first_file + ${#files[@]} - 1 ))
-    submenu_item "0" "Назад"
-    echo ""
+  if [[ $is_quic == 1 ]]; then first_file=2; else first_file=3; builtin_idx=2; fi
+  last_file=$(( first_file + ${#files[@]} - 1 ))
 
-    read -re -p "Ваш выбор: " choice || choice=""
+  while true; do
+    [ "${Z2R_TUI_MODE:-0}" = 1 ] || clear -x
+    ui_menu_read "Блоб / $title" _tls_blob_profile_pick_draw "${choice:-}"
+    choice=$MENU_ANSWER
     if [ "$choice" = "0" ] || [ -z "$choice" ]; then
       return
     elif [ "$choice" = "1" ]; then
@@ -1582,6 +1632,46 @@ tls_blob_profile_pick() {
   done
 }
 
+_tls_blob_submenu_draw() {
+  echo -e "${cyan}--- Блобы, клоны и SNI профилей ---${plain}"
+  echo ""
+  echo -e "${green}[blob]${plain}${yellow} — штатные блобы конфига · ${plain}${green}[clone-solo]${plain}${yellow} — клон CH с одним SNI · ${plain}${green}[clone-pool]${plain}${yellow} — клон с пулом (автосмена)${plain}"
+  echo ""
+  submenu_status_item "1" "Глобальный TLS блоб — все профили" "$(config_tls_blob_menu_value "$cfg")" green
+  echo ""
+  echo -e "${yellow}Профили (TLS: blob=maxru|fake_default_tls; профиль 5 QUIC: quic/stun/discord-блобы):${plain}"
+  i=2
+  for idx in "${!profiles[@]}"; do
+    p="$(blob_override_get "${profiles[$idx]}" "$cfg")"
+    tag="$(fake_mode_profile_tag "${profiles[$idx]}")"
+    # каждая часть своим цветом: тег-ярлык зелёный, блоб зелёный только
+    # при переопределении (глобальный — жёлтый), SNI-часть зелёная при
+    # пине/пуле (дефолт — жёлтый). Цвет блоба не тянется на SNI-хвост.
+    if [ -n "$p" ]; then
+      v="${green}${p}${plain}"
+    else
+      v="${yellow}глобальный${plain}"
+    fi
+    # профиль 5 (QUIC) — без SNI-части (клоны/SNI не про UDP); у классики
+    # сводка пуста, пока не задан ни пин, ни пул; сводка приходит уже
+    # раскрашенной (слова жёлтым, значение зелёным)
+    if [ "${profiles[$idx]}" != "5" ]; then
+      t="$(fake_mode_sni_summary_colored "${profiles[$idx]}")"
+      [ -n "$t" ] && v="${v}${yellow} · ${plain}${t}"
+    fi
+    submenu_status_item_raw "$i" "${green}${tag}${plain} Профиль ${profiles[$idx]} — ${titles[$idx]}" "$v"
+    i=$((i+1))
+  done
+  submenu_item "$sni_item" "SNI клон-стратегий — по профилям"
+  submenu_item "$sni_pool_item" "SNI-пул — наборы невинных имён с автосменой"
+  submenu_item "$mode_item" "Режим фейков — классика/клоны по профилям"
+  submenu_item "$size_item" "Размер клонов — максимальный размер по профилям"
+  submenu_item "$blobs_item" "Свои блобы — декларации --blob= (custom_blob)"
+  echo ""
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 tls_blob_submenu() {
   local cfg="/opt/zapret2/config"
   [ ! -f "$cfg" ] && cfg="/opt/zapret2/config.default"
@@ -1594,55 +1684,17 @@ tls_blob_submenu() {
 
   while true; do
     sni_pool_cache_reset
-    clear -x
-    echo -e "${cyan}--- Блобы, клоны и SNI профилей ---${plain}"
-    echo ""
-    echo -e "${green}[blob]${plain}${yellow} — штатные блобы конфига · ${plain}${green}[clone-solo]${plain}${yellow} — клон CH с одним SNI · ${plain}${green}[clone-pool]${plain}${yellow} — клон с пулом (автосмена)${plain}"
-    echo ""
-    submenu_status_item "1" "Глобальный TLS блоб — все профили" "$(config_tls_blob_menu_value "$cfg")" green
-    echo ""
-    echo -e "${yellow}Профили (TLS: blob=maxru|fake_default_tls; профиль 5 QUIC: quic/stun/discord-блобы):${plain}"
-    i=2
-    for idx in "${!profiles[@]}"; do
-      p="$(blob_override_get "${profiles[$idx]}" "$cfg")"
-      tag="$(fake_mode_profile_tag "${profiles[$idx]}")"
-      # каждая часть своим цветом: тег-ярлык зелёный, блоб зелёный только
-      # при переопределении (глобальный — жёлтый), SNI-часть зелёная при
-      # пине/пуле (дефолт — жёлтый). Цвет блоба не тянется на SNI-хвост.
-      if [ -n "$p" ]; then
-        v="${green}${p}${plain}"
-      else
-        v="${yellow}глобальный${plain}"
-      fi
-      # профиль 5 (QUIC) — без SNI-части (клоны/SNI не про UDP); у классики
-      # сводка пуста, пока не задан ни пин, ни пул; сводка приходит уже
-      # раскрашенной (слова жёлтым, значение зелёным)
-      if [ "${profiles[$idx]}" != "5" ]; then
-        t="$(fake_mode_sni_summary_colored "${profiles[$idx]}")"
-        [ -n "$t" ] && v="${v}${yellow} · ${plain}${t}"
-      fi
-      submenu_status_item_raw "$i" "${green}${tag}${plain} Профиль ${profiles[$idx]} — ${titles[$idx]}" "$v"
-      i=$((i+1))
-    done
-    submenu_item "$i" "SNI клон-стратегий — по профилям"
-    local sni_item=$i
-    i=$((i+1))
-    submenu_item "$i" "SNI-пул — наборы невинных имён с автосменой"
-    local sni_pool_item=$i
-    i=$((i+1))
-    submenu_item "$i" "Режим фейков — классика/клоны по профилям"
-    local mode_item=$i
-    i=$((i+1))
-    submenu_item "$i" "Размер клонов — максимальный размер по профилям"
-    local size_item=$i
-    i=$((i+1))
-    submenu_item "$i" "Свои блобы — декларации --blob= (custom_blob)"
-    local blobs_item=$i
-    echo ""
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " ans || ans=""
+    local sni_item=$((2 + ${#profiles[@]}))
+    local sni_pool_item=$((sni_item + 1)) mode_item=$((sni_item + 2))
+    local size_item=$((sni_item + 3)) blobs_item=$((sni_item + 4))
+    if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then
+      tui_select "Блобы, клоны и SNI профилей" "$(_tls_blob_submenu_draw)" '' "${ans:-}" || TUI_ANSWER=0
+      ans=$TUI_ANSWER
+    else
+      clear -x
+      _tls_blob_submenu_draw
+      read -re -p "Ваш выбор: " ans || ans=""
+    fi
     case "$ans" in
       "0"|"")
         return
@@ -1685,6 +1737,26 @@ sni_preset_list() {
   printf '%s\n' 300.ya.ru www.google.com max.ru hcaptcha.com
 }
 
+_sni_profile_pick_draw() {
+  echo -e "${cyan}--- Профиль $profile ($title): SNI клон-стратегий ---${plain}"
+  echo ""
+  if [ -n "$cur" ]; then
+    echo -e "${yellow}Сейчас: ${green}${cur}${plain}"
+  else
+    echo -e "${yellow}Сейчас: ${plain}${green}из конфига стратегии${plain}"
+  fi
+  echo ""
+  i=1
+  for preset in "${presets[@]}"; do
+    submenu_item "$i" "$preset"
+    i=$((i+1))
+  done
+  submenu_item "$reset_idx" "Из конфига стратегии (сброс переопределения)"
+  submenu_item "$custom_idx" "Свой домен..."
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 sni_profile_pick() {
   local profile="$1" title="$2" choice cur preset domain i
   local presets=()
@@ -1693,27 +1765,10 @@ sni_profile_pick() {
   local custom_idx=$(( ${#presets[@]} + 2 ))
 
   while true; do
-    clear -x
+    [ "${Z2R_TUI_MODE:-0}" = 1 ] || clear -x
     cur="$(sni_override_get "$profile")"
-    echo -e "${cyan}--- Профиль $profile ($title): SNI клон-стратегий ---${plain}"
-    echo ""
-    if [ -n "$cur" ]; then
-      echo -e "${yellow}Сейчас: ${green}${cur}${plain}"
-    else
-      echo -e "${yellow}Сейчас: ${plain}${green}из конфига стратегии${plain}"
-    fi
-    echo ""
-    i=1
-    for preset in "${presets[@]}"; do
-      submenu_item "$i" "$preset"
-      i=$((i+1))
-    done
-    submenu_item "$reset_idx" "Из конфига стратегии (сброс переопределения)"
-    submenu_item "$custom_idx" "Свой домен..."
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " choice || choice=""
+    ui_menu_read "SNI / $title" _sni_profile_pick_draw "${choice:-}"
+    choice=$MENU_ANSWER
     if [ "$choice" = "0" ] || [ -z "$choice" ]; then
       return
     elif [ "$choice" = "$reset_idx" ]; then
@@ -1759,6 +1814,26 @@ sni_profile_pick() {
   done
 }
 
+_sni_submenu_draw() {
+  echo -e "${cyan}--- SNI клон-стратегий (невинные имена) ---${plain}"
+  echo ""
+  echo -e "${yellow}Подменяется sni_first у клон-стратегий профиля; пусто = из конфига.${plain}"
+  echo -e "${yellow}Меняется на лету, рестарт zapret2 не нужен.${plain}"
+  echo ""
+  i=1
+  for idx in "${!profiles[@]}"; do
+    v="$(sni_override_get "${profiles[$idx]}")"
+    if [ -n "$v" ]; then
+      submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "$v" green
+    else
+      submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "из конфига" yellow
+    fi
+    i=$((i+1))
+  done
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 sni_submenu() {
   local p ans i idx v
   local profiles=() titles=()
@@ -1768,26 +1843,9 @@ sni_submenu() {
   done < <(sni_override_supported_profiles)
 
   while true; do
-    clear -x
-    echo -e "${cyan}--- SNI клон-стратегий (невинные имена) ---${plain}"
-    echo ""
-    echo -e "${yellow}Подменяется sni_first у клон-стратегий профиля; пусто = из конфига.${plain}"
-    echo -e "${yellow}Меняется на лету, рестарт zapret2 не нужен.${plain}"
-    echo ""
-    i=1
-    for idx in "${!profiles[@]}"; do
-      v="$(sni_override_get "${profiles[$idx]}")"
-      if [ -n "$v" ]; then
-        submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "$v" green
-      else
-        submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "из конфига" yellow
-      fi
-      i=$((i+1))
-    done
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " ans || ans=""
+    [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
+    ui_menu_read "SNI клон-стратегий (невинные имена)" _sni_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
     if [ "$ans" = "0" ] || [ -z "$ans" ]; then
       return
     elif ui_is_number_in_range "$ans" 1 "$(( ${#profiles[@]} ))"; then
@@ -1807,62 +1865,72 @@ sni_submenu() {
 # — строка «profile<TAB>@имя» в sni_pool.tsv. Пин одного SNI (меню «SNI
 # клон-стратегий» выше) побеждает пул.
 
+_sni_pool_profile_pick_draw() {
+  echo -e "${cyan}--- Профиль $profile ($title): SNI-пул (автосмена) ---${plain}"
+  echo ""
+  echo -e "${yellow}Сейчас: ${plain}${green}$(sni_pool_display "$profile")${plain}"
+  if [ -n "$(sni_override_get "$profile")" ]; then
+    echo -e "${yellow}Задан один SNI: ${plain}${green}$(sni_override_get "$profile")${plain}${yellow} — он побеждает пул (сброс в меню «SNI клон-стратегий»).${plain}"
+  fi
+  echo -e "${yellow}Каждое новое соединение берёт следующий SNI набора; в соединении имя не меняется.${plain}"
+  echo -e "${yellow}Свои наборы создаются в «Наборы SNI» из списка профилей.${plain}"
+  echo ""
+  cur=()
+  while IFS= read -r name; do
+    [ -n "$name" ] && cur+=("$name")
+  done < <(sni_pool_effective "$profile")
+  if [ "${#cur[@]}" -gt 0 ]; then
+    echo -e "${cyan}Список (порядок = порядок ротации):${plain}"
+    i=1
+    for name in "${cur[@]}"; do
+      echo -e "  ${i}) ${name}"
+      i=$((i+1))
+    done
+    echo ""
+  fi
+  i=1
+  for name in "${sets[@]}"; do
+    n="$(sni_pool_set_read "$name" | grep -c . || true)"
+    [ -n "$n" ] || n=0
+    if [ "$(sni_pool_set_origin "$name")" = "user" ]; then
+      submenu_item "$i" "Набор: $name ($n имён) — ваш"
+    else
+      submenu_item "$i" "Набор: $name ($n имён) — zator"
+    fi
+    i=$((i+1))
+  done
+  submenu_item "$custom_idx" "Свой список… (ввод построчно)"
+  submenu_item "$clear_idx" "Убрать пул профиля (один SNI — меню SNI/дефолт)"
+  submenu_item "$policy_idx" "Чередование: $(sni_pool_policy_label "$(sni_pool_policy_get "$profile")") — сменить"
+  submenu_item "0" "Назад"
+  echo ""
+}
+
+_sni_pool_policy_draw() {
+  echo -e "${yellow}Чередование профиля $profile: сейчас — $(sni_pool_policy_label "$pol").${plain}"
+  echo -e "${yellow}1 - по кругу (следующее имя набора на каждое соединение),${plain}"
+  echo -e "${yellow}2 - случайно, без двух одинаковых подряд (осмысленно при >3 имён),${plain}"
+}
+
 sni_pool_profile_pick() {
   local profile="$1" title="$2" choice name i n origin
   local -a sets=() cur=() items=()
 
   while true; do
     sni_pool_cache_reset
-    clear -x
+    [ "${Z2R_TUI_MODE:-0}" = 1 ] || clear -x
     sets=()
     while IFS= read -r name; do
       [ -n "$name" ] && sets+=("$name")
     done < <(sni_pool_sets_list)
 
-    echo -e "${cyan}--- Профиль $profile ($title): SNI-пул (автосмена) ---${plain}"
-    echo ""
-    echo -e "${yellow}Сейчас: ${plain}${green}$(sni_pool_display "$profile")${plain}"
-    if [ -n "$(sni_override_get "$profile")" ]; then
-      echo -e "${yellow}Задан один SNI: ${plain}${green}$(sni_override_get "$profile")${plain}${yellow} — он побеждает пул (сброс в меню «SNI клон-стратегий»).${plain}"
-    fi
-    echo -e "${yellow}Каждое новое соединение берёт следующий SNI набора; в соединении имя не меняется.${plain}"
-    echo -e "${yellow}Свои наборы создаются в «Наборы SNI» из списка профилей.${plain}"
-    echo ""
-    cur=()
-    while IFS= read -r name; do
-      [ -n "$name" ] && cur+=("$name")
-    done < <(sni_pool_effective "$profile")
-    if [ "${#cur[@]}" -gt 0 ]; then
-      echo -e "${cyan}Список (порядок = порядок ротации):${plain}"
-      i=1
-      for name in "${cur[@]}"; do
-        echo -e "  ${i}) ${name}"
-        i=$((i+1))
-      done
-      echo ""
-    fi
-    i=1
-    for name in "${sets[@]}"; do
-      n="$(sni_pool_set_read "$name" | grep -c . || true)"
-      [ -n "$n" ] || n=0
-      if [ "$(sni_pool_set_origin "$name")" = "user" ]; then
-        submenu_item "$i" "Набор: $name ($n имён) — ваш"
-      else
-        submenu_item "$i" "Набор: $name ($n имён) — zator"
-      fi
-      i=$((i+1))
-    done
     local sets_cnt="${#sets[@]}"
     local custom_idx=$(( sets_cnt + 1 ))
     local clear_idx=$(( sets_cnt + 2 ))
     local policy_idx=$(( sets_cnt + 3 ))
-    submenu_item "$custom_idx" "Свой список… (ввод построчно)"
-    submenu_item "$clear_idx" "Убрать пул профиля (один SNI — меню SNI/дефолт)"
-    submenu_item "$policy_idx" "Чередование: $(sni_pool_policy_label "$(sni_pool_policy_get "$profile")") — сменить"
-    submenu_item "0" "Назад"
-    echo ""
 
-    read -re -p "Ваш выбор: " choice || choice=""
+    ui_menu_read "SNI-пул / $title" _sni_pool_profile_pick_draw "${choice:-}"
+    choice=$MENU_ANSWER
     if [ "$choice" = "0" ] || [ -z "$choice" ]; then
       return
     elif ui_is_number_in_range "$choice" 1 "$sets_cnt"; then
@@ -1912,10 +1980,8 @@ sni_pool_profile_pick() {
       local pol pol_choice
       pol="$(sni_pool_policy_get "$profile")"
       [ -n "$pol" ] || pol="rr"
-      echo -e "${yellow}Чередование профиля $profile: сейчас — $(sni_pool_policy_label "$pol").${plain}"
-      echo -e "${yellow}1 - по кругу (следующее имя набора на каждое соединение),${plain}"
-      echo -e "${yellow}2 - случайно, без двух одинаковых подряд (осмысленно при >3 имён),${plain}"
-      read -re -p "Ваш выбор (0 - отмена): " pol_choice || pol_choice=""
+      ui_menu_read "Чередование профиля $profile" _sni_pool_policy_draw 0 "Ваш выбор (0 - отмена): "
+      pol_choice=$MENU_ANSWER
       case "$pol_choice" in
         1) pol="rr" ;;
         2) pol="rand" ;;
@@ -1965,6 +2031,16 @@ sni_pool_domains_dialog() {
   printf '%s\n' "${items[@]}"
 }
 
+_sni_pool_edit_mode_draw() {
+  if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then
+    submenu_item 1 'Добавить домены к текущим'
+    submenu_item 2 'Заменить список целиком'
+    submenu_item 0 'Отмена'
+  else
+    echo -e "${yellow}1 - добавить домены к текущим · 2 - заменить список целиком · 0 - отмена.${plain}"
+  fi
+}
+
 sni_pool_sets_edit() {
   local name="$1" origin mode choice d
   local -a cur=() items=()
@@ -1980,8 +2056,8 @@ sni_pool_sets_edit() {
   fi
   if [ "${#cur[@]}" -gt 0 ]; then
     # правка существующего набора: затирать молча нельзя — спрашиваем режим
-    echo -e "${yellow}1 - добавить домены к текущим · 2 - заменить список целиком · 0 - отмена.${plain}"
-    read -re -p "Ваш выбор: " choice || choice=""
+    ui_menu_read "Редактирование набора SNI" _sni_pool_edit_mode_draw 0 "Ваш выбор: "
+    choice=$MENU_ANSWER
     case "$choice" in
       1) mode="append" ;;
       2) mode="replace" ;;
@@ -2028,43 +2104,47 @@ sni_pool_sets_view() {
   pause_enter
 }
 
+_sni_pool_sets_submenu_draw() {
+  echo -e "${cyan}--- Наборы SNI (секции «# set: имя» в файлах) ---${plain}"
+  echo ""
+  echo -e "${yellow}Проектные живут в sni_zator.txt (только просмотр), ваши — в${plain}"
+  echo -e "${yellow}sni_user.txt: создаются/правятся здесь, едут в бэкапах, обновления${plain}"
+  echo -e "${yellow}не трогают; одноимённый ваш набор перекрывает проектный.${plain}"
+  echo ""
+  i=1
+  for name in "${sets[@]}"; do
+    n="$(sni_pool_set_read "$name" | grep -c . || true)"
+    [ -n "$n" ] || n=0
+    if [ "$(sni_pool_set_origin "$name")" = "user" ]; then
+      submenu_status_item "$i" "Набор ${name}" "${n} имён, ваш" green
+    else
+      submenu_status_item "$i" "Набор ${name}" "${n} имён, zator" yellow
+    fi
+    i=$((i+1))
+  done
+  submenu_item "$create_idx" "Создать/заменить набор… (в sni_user.txt)"
+  submenu_item "$delete_idx" "Удалить свой набор…"
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 sni_pool_sets_submenu() {
   local ans i idx name n origin
   local -a sets=()
   while true; do
     sni_pool_cache_reset
-    clear -x
+    [ "${Z2R_TUI_MODE:-0}" = 1 ] || clear -x
     sets=()
     while IFS= read -r name; do
       [ -n "$name" ] && sets+=("$name")
     done < <(sni_pool_sets_list)
 
-    echo -e "${cyan}--- Наборы SNI (секции «# set: имя» в файлах) ---${plain}"
-    echo ""
-    echo -e "${yellow}Проектные живут в sni_zator.txt (только просмотр), ваши — в${plain}"
-    echo -e "${yellow}sni_user.txt: создаются/правятся здесь, едут в бэкапах, обновления${plain}"
-    echo -e "${yellow}не трогают; одноимённый ваш набор перекрывает проектный.${plain}"
-    echo ""
-    i=1
-    for name in "${sets[@]}"; do
-      n="$(sni_pool_set_read "$name" | grep -c . || true)"
-      [ -n "$n" ] || n=0
-      if [ "$(sni_pool_set_origin "$name")" = "user" ]; then
-        submenu_status_item "$i" "Набор ${name}" "${n} имён, ваш" green
-      else
-        submenu_status_item "$i" "Набор ${name}" "${n} имён, zator" yellow
-      fi
-      i=$((i+1))
-    done
     local sets_cnt="${#sets[@]}"
     local create_idx=$(( sets_cnt + 1 ))
     local delete_idx=$(( sets_cnt + 2 ))
-    submenu_item "$create_idx" "Создать/заменить набор… (в sni_user.txt)"
-    submenu_item "$delete_idx" "Удалить свой набор…"
-    submenu_item "0" "Назад"
-    echo ""
 
-    read -re -p "Ваш выбор: " ans || ans=""
+    ui_menu_read "Наборы SNI" _sni_pool_sets_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
     if [ "$ans" = "0" ] || [ -z "$ans" ]; then
       return
     elif ui_is_number_in_range "$ans" 1 "$sets_cnt"; then
@@ -2107,6 +2187,29 @@ sni_pool_sets_submenu() {
   done
 }
 
+_sni_pool_submenu_draw() {
+  echo -e "${cyan}--- SNI-пул: наборы невинных имён с автосменой ---${plain}"
+  echo ""
+  echo -e "${yellow}Клон профиля берёт следующий SNI набора на каждое новое соединение.${plain}"
+  echo -e "${yellow}Пул игнорируется, если в меню «SNI клон-стратегий» задан один домен.${plain}"
+  echo -e "${yellow}Меняется на лету, рестарт zapret2 не нужен.${plain}"
+  echo ""
+  i=1
+  for idx in "${!profiles[@]}"; do
+    v="$(sni_pool_display "${profiles[$idx]}")"
+    pin="$(sni_override_get "${profiles[$idx]}")"
+    if [ -n "$pin" ]; then
+      submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "пин: $pin" yellow
+    else
+      submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "$v" green
+    fi
+    i=$((i+1))
+  done
+  submenu_item "$sets_idx" "Наборы SNI — создание/правка/удаление"
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 sni_pool_submenu() {
   local p ans i idx v pin
   local profiles=() titles=()
@@ -2118,29 +2221,9 @@ sni_pool_submenu() {
 
   while true; do
     sni_pool_cache_reset
-    clear -x
-    echo -e "${cyan}--- SNI-пул: наборы невинных имён с автосменой ---${plain}"
-    echo ""
-    echo -e "${yellow}Клон профиля берёт следующий SNI набора на каждое новое соединение.${plain}"
-    echo -e "${yellow}Пул игнорируется, если в меню «SNI клон-стратегий» задан один домен.${plain}"
-    echo -e "${yellow}Меняется на лету, рестарт zapret2 не нужен.${plain}"
-    echo ""
-    i=1
-    for idx in "${!profiles[@]}"; do
-      v="$(sni_pool_display "${profiles[$idx]}")"
-      pin="$(sni_override_get "${profiles[$idx]}")"
-      if [ -n "$pin" ]; then
-        submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "пин: $pin" yellow
-      else
-        submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "$v" green
-      fi
-      i=$((i+1))
-    done
-    submenu_item "$sets_idx" "Наборы SNI — создание/правка/удаление"
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " ans || ans=""
+    [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
+    ui_menu_read "SNI-пул: наборы невинных имён с автосменой" _sni_pool_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
     if [ "$ans" = "0" ] || [ -z "$ans" ]; then
       return
     elif ui_is_number_in_range "$ans" 1 "$(( ${#profiles[@]} ))"; then
@@ -2247,28 +2330,31 @@ fake_mode_sni_display() {
   fi
 }
 
+_fake_mode_profile_pick_draw() {
+  echo -e "${cyan}--- Профиль $profile ($title): режим фейков ---${plain}"
+  echo ""
+  if [ "$cur" = "clone" ]; then
+    echo -e "${yellow}Сейчас: ${green}клоны (ClientHello пользователя)${plain}"
+  else
+    echo -e "${yellow}Сейчас: ${green}классика (штатные блобы конфига)${plain}"
+  fi
+  echo -e "${yellow}SNI клона: ${plain}${green}$(fake_mode_sni_display "$profile")${plain}${yellow} — меняется в меню SNI / SNI-пул${plain}"
+  echo -e "${yellow}Лимит клона: ${plain}${green}$(clone_size_display "$profile")${plain}${yellow} — меняется в меню «Размер клонов»${plain}"
+  echo ""
+  submenu_item "1" "Классика — штатные блобы конфига (сброс режима)"
+  submenu_item "2" "Клоны — ClientHello пользователя с невинным SNI"
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 fake_mode_profile_pick() {
   local profile="$1" title="$2" choice cur dsc
 
   while true; do
-    clear -x
+    [ "${Z2R_TUI_MODE:-0}" = 1 ] || clear -x
     cur="$(mode_override_get "$profile")"
-    echo -e "${cyan}--- Профиль $profile ($title): режим фейков ---${plain}"
-    echo ""
-    if [ "$cur" = "clone" ]; then
-      echo -e "${yellow}Сейчас: ${green}клоны (ClientHello пользователя)${plain}"
-    else
-      echo -e "${yellow}Сейчас: ${green}классика (штатные блобы конфига)${plain}"
-    fi
-    echo -e "${yellow}SNI клона: ${plain}${green}$(fake_mode_sni_display "$profile")${plain}${yellow} — меняется в меню SNI / SNI-пул${plain}"
-    echo -e "${yellow}Лимит клона: ${plain}${green}$(clone_size_display "$profile")${plain}${yellow} — меняется в меню «Размер клонов»${plain}"
-    echo ""
-    submenu_item "1" "Классика — штатные блобы конфига (сброс режима)"
-    submenu_item "2" "Клоны — ClientHello пользователя с невинным SNI"
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " choice || choice=""
+    ui_menu_read "Режим фейков / $title" _fake_mode_profile_pick_draw "${choice:-}"
+    choice=$MENU_ANSWER
     case "$choice" in
       "0"|"")
         return
@@ -2313,6 +2399,30 @@ fake_mode_profile_pick() {
   done
 }
 
+_fake_mode_submenu_draw() {
+  echo -e "${cyan}--- Режим фейков: классика / клоны ---${plain}"
+  echo ""
+  echo -e "${yellow}Клоны: блоб стратегии (maxru|fake_default_tls) строится из${plain}"
+  echo -e "${yellow}ClientHello пользователя, SNI — невинный (меню SNI рядом).${plain}"
+  echo -e "${yellow}Классика: штатные блобы конфига, как прописано.${plain}"
+  echo -e "${yellow}Меняется на лету, рестарт zapret2 не нужен.${plain}"
+  echo ""
+  i=1
+  for idx in "${!profiles[@]}"; do
+    v="$(mode_override_get "${profiles[$idx]}")"
+    if [ "$v" = "clone" ]; then
+      submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "клоны" green
+    else
+      submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "классика" yellow
+    fi
+    i=$((i+1))
+  done
+  submenu_item "$all_clone" "Клоны — включить для всех профилей"
+  submenu_item "$all_classic" "Классика — включить для всех профилей"
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 fake_mode_submenu() {
   local p ans i idx v dsc dsc_skip
   local profiles=() titles=()
@@ -2324,30 +2434,9 @@ fake_mode_submenu() {
   local all_classic=$(( ${#profiles[@]} + 2 ))
 
   while true; do
-    clear -x
-    echo -e "${cyan}--- Режим фейков: классика / клоны ---${plain}"
-    echo ""
-    echo -e "${yellow}Клоны: блоб стратегии (maxru|fake_default_tls) строится из${plain}"
-    echo -e "${yellow}ClientHello пользователя, SNI — невинный (меню SNI рядом).${plain}"
-    echo -e "${yellow}Классика: штатные блобы конфига, как прописано.${plain}"
-    echo -e "${yellow}Меняется на лету, рестарт zapret2 не нужен.${plain}"
-    echo ""
-    i=1
-    for idx in "${!profiles[@]}"; do
-      v="$(mode_override_get "${profiles[$idx]}")"
-      if [ "$v" = "clone" ]; then
-        submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "клоны" green
-      else
-        submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "классика" yellow
-      fi
-      i=$((i+1))
-    done
-    submenu_item "$all_clone" "Клоны — включить для всех профилей"
-    submenu_item "$all_classic" "Классика — включить для всех профилей"
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " ans || ans=""
+    [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
+    ui_menu_read "Режим фейков: классика / клоны" _fake_mode_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
     if [ "$ans" = "0" ] || [ -z "$ans" ]; then
       return
     elif ui_is_number_in_range "$ans" 1 "$(( ${#profiles[@]} ))"; then
@@ -2419,6 +2508,26 @@ clone_size_small_warn() {
   echo -e "${yellow}(fake + repeats, сплит реального без блоба).${plain}"
 }
 
+_clone_size_profile_pick_draw() {
+  echo -e "${cyan}--- Профиль $profile ($title): максимальный размер клон-пакетов ---${plain}"
+  echo ""
+  if [ -n "$cur" ]; then
+    echo -e "${yellow}Сейчас: ${green}${cur} Б${plain}"
+  else
+    echo -e "${yellow}Сейчас: ${plain}${green}без ограничения${plain}"
+  fi
+  echo ""
+  submenu_item "1" "Без ограничения (сброс; границу ТСПУ 1200 Б держит система)"
+  i=2
+  for preset in "${presets[@]}"; do
+    submenu_item "$i" "Клоны не больше ${preset} Б"
+    i=$((i+1))
+  done
+  submenu_item "$custom_idx" "Свой размер (64..1200 Б)..."
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 clone_size_profile_pick() {
   local profile="$1" title="$2" choice cur preset size i
   local presets=()
@@ -2426,27 +2535,10 @@ clone_size_profile_pick() {
   local custom_idx=$(( ${#presets[@]} + 2 ))
 
   while true; do
-    clear -x
+    [ "${Z2R_TUI_MODE:-0}" = 1 ] || clear -x
     cur="$(clone_size_get "$profile")"
-    echo -e "${cyan}--- Профиль $profile ($title): максимальный размер клон-пакетов ---${plain}"
-    echo ""
-    if [ -n "$cur" ]; then
-      echo -e "${yellow}Сейчас: ${green}${cur} Б${plain}"
-    else
-      echo -e "${yellow}Сейчас: ${plain}${green}без ограничения${plain}"
-    fi
-    echo ""
-    submenu_item "1" "Без ограничения (сброс; границу ТСПУ 1200 Б держит система)"
-    i=2
-    for preset in "${presets[@]}"; do
-      submenu_item "$i" "Клоны не больше ${preset} Б"
-      i=$((i+1))
-    done
-    submenu_item "$custom_idx" "Свой размер (64..1200 Б)..."
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " choice || choice=""
+    ui_menu_read "Размер клонов / $title" _clone_size_profile_pick_draw "${choice:-}"
+    choice=$MENU_ANSWER
     if [ "$choice" = "0" ] || [ -z "$choice" ]; then
       return
     elif [ "$choice" = "1" ]; then
@@ -2496,6 +2588,28 @@ clone_size_profile_pick() {
   done
 }
 
+_clone_size_submenu_draw() {
+  echo -e "${cyan}--- Размер клон-пакетов (лимит байт по профилям) ---${plain}"
+  echo ""
+  echo -e "${yellow}Действует в режиме клонов: клон отправляется только целым${plain}"
+  echo -e "${yellow}в пределах лимита; клоны больше лимита не шлются — штатный блоб.${plain}"
+  echo -e "${yellow}Нет строки = граница ТСПУ 1200 Б. Меняется на лету, рестарт не нужен.${plain}"
+  echo -e "${yellow}Меняется на лету, рестарт zapret2 не нужен.${plain}"
+  echo ""
+  i=1
+  for idx in "${!profiles[@]}"; do
+    v="$(clone_size_get "${profiles[$idx]}")"
+    if [ -n "$v" ]; then
+      submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "${v} Б" green
+    else
+      submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "без ограничения" yellow
+    fi
+    i=$((i+1))
+  done
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 clone_size_submenu() {
   local p ans i idx v
   local profiles=() titles=()
@@ -2505,28 +2619,9 @@ clone_size_submenu() {
   done < <(clone_size_supported_profiles)
 
   while true; do
-    clear -x
-    echo -e "${cyan}--- Размер клон-пакетов (лимит байт по профилям) ---${plain}"
-    echo ""
-    echo -e "${yellow}Действует в режиме клонов: клон отправляется только целым${plain}"
-    echo -e "${yellow}в пределах лимита; клоны больше лимита не шлются — штатный блоб.${plain}"
-    echo -e "${yellow}Нет строки = граница ТСПУ 1200 Б. Меняется на лету, рестарт не нужен.${plain}"
-    echo -e "${yellow}Меняется на лету, рестарт zapret2 не нужен.${plain}"
-    echo ""
-    i=1
-    for idx in "${!profiles[@]}"; do
-      v="$(clone_size_get "${profiles[$idx]}")"
-      if [ -n "$v" ]; then
-        submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "${v} Б" green
-      else
-        submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "без ограничения" yellow
-      fi
-      i=$((i+1))
-    done
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " ans || ans=""
+    [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
+    ui_menu_read "Размер клон-пакетов (лимит байт по профилям)" _clone_size_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
     if [ "$ans" = "0" ] || [ -z "$ans" ]; then
       return
     elif ui_is_number_in_range "$ans" 1 "$(( ${#profiles[@]} ))"; then
@@ -2825,6 +2920,61 @@ watchdog_ensure_running() {
   echo -e "${green}Watchdog zapret2 снова запущен (пережил обновление).${plain}"
 }
 
+_advanced_settings_submenu_draw() {
+  echo -e "${cyan}--- Дополнительные настройки ---${plain}"
+  echo ""
+  echo "Параметр --reasm-disable отключает склейку больших пакетов для анализа средствами NFQWS2."
+  echo "Он нужен только если на роутере не удается отключить аппаратное ускорение: NFQWS2 задерживает первый пакет, роутер отправляет второй напрямую, и соединение ломается."
+  echo -e "Проверка: откройте в новом инкогнито-окне ${cyan}https://img.reg.ru/news/showcase-main-page__hero-slider_image_domains.webp${plain}"
+  echo "Если картинка открывается, параметр обычно не нужен. Проблема чаще актуальна на Keenetic/Netcraze."
+  echo ""
+
+  submenu_status_item "1" "Параметр --reasm-disable." "$current_value" "$current_color"
+  submenu_status_item "2" "Включить/выключить стратегию WireGuard." "$wg_value" "$wg_color"
+  submenu_status_item "3" "Настройки WireGuard (повторы и blob)"
+  submenu_status_item "4" "Фейки для всех QUIC-initial на 443 порту." "$quic_value" "$quic_color"
+  if keenetic_policy_ndmc_is_supported; then
+    keenetic_status="$(get_keenetic_policy_status)"
+    case "$keenetic_status" in
+      "Не задана"|"") keenetic_color="yellow" ;;
+      *) keenetic_color="green" ;;
+    esac
+    submenu_status_item "5" "Настройка Keenetic-политики для nfqws2." "$keenetic_status" "$keenetic_color"
+  fi
+  wd_status="$(watchdog_status_text)"
+  case "$wd_status" in
+    работает) wd_color="green" ;;
+    выключен) wd_color="red" ;;
+    *) wd_color="yellow" ;;
+  esac
+  submenu_status_item "6" "Watchdog zapret2: перезапуск при падении/OOM." "$wd_status" "$wd_color"
+  if [ "$(config_get_var /opt/zapret2/config Z2R_WSSIZE_RAMP_ENABLE)" = 1 ]; then
+    wssize_value="включен"; wssize_color="green"
+  else
+    wssize_value="выключен"; wssize_color="red"
+  fi
+  submenu_status_item "7" "Экспериментальный wssize_ramp (список Googlevideo)." "$wssize_value" "$wssize_color"
+  submenu_item "8" "Обновить центральный список IPv4 Googlevideo. Сейчас: $(googlevideo_ips_count)"
+  if googlevideo_local_collection_supported "${OSystem:-}"; then
+    case "$(googlevideo_openwrt_dnsmasq_state)" in
+      enabled) googlevideo_collect_value="listener запущен" ;;
+      disabled) googlevideo_collect_value="listener не запущен" ;;
+      *) googlevideo_collect_value="недоступен; используется центральный список" ;;
+    esac
+    case "${OSystem:-}" in
+      WRT) googlevideo_collect_label="OpenWrt: локальный сбор через UBus." ;;
+      entware) googlevideo_collect_label="Entware: пассивный локальный сбор DNS." ;;
+      *) googlevideo_collect_label="VPS: пассивный захват DNS через AF_PACKET." ;;
+    esac
+    submenu_status_item "9" "$googlevideo_collect_label" "$googlevideo_collect_value" "cyan"
+    submenu_status_item "" "Последний захваченный DNS-ответ." "$(googlevideo_local_last_observation)" "gray"
+    submenu_status_item "" "Локально обнаружено адресов." "$(googlevideo_local_kernel_ips | wc -l | tr -d ' ')" "gray"
+    submenu_item "10" "Принудительно отправить новые локальные IP на сервер"
+  fi
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 advanced_settings_submenu() {
   while true; do
     local current_state current_value current_color
@@ -2833,7 +2983,7 @@ advanced_settings_submenu() {
     local keenetic_status keenetic_color
     local wd_status wd_color
     local wssize_value wssize_color googlevideo_collect_value
-    clear -x
+    [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
     current_state="$(config_mode_text reasm_disable /opt/zapret2/config)"
     if [ "$current_state" = "включено" ]; then
       current_value="активирован"; current_color="red"
@@ -2861,60 +3011,8 @@ advanced_settings_submenu() {
       quic_value="недоступно"; quic_color="yellow"
     fi
 
-    echo -e "${cyan}--- Дополнительные настройки ---${plain}"
-    echo ""
-    echo "Параметр --reasm-disable отключает склейку больших пакетов для анализа средствами NFQWS2."
-    echo "Он нужен только если на роутере не удается отключить аппаратное ускорение: NFQWS2 задерживает первый пакет, роутер отправляет второй напрямую, и соединение ломается."
-    echo -e "Проверка: откройте в новом инкогнито-окне ${cyan}https://img.reg.ru/news/showcase-main-page__hero-slider_image_domains.webp${plain}"
-    echo "Если картинка открывается, параметр обычно не нужен. Проблема чаще актуальна на Keenetic/Netcraze."
-    echo ""
-
-    submenu_status_item "1" "Параметр --reasm-disable." "$current_value" "$current_color"
-    submenu_status_item "2" "Включить/выключить стратегию WireGuard." "$wg_value" "$wg_color"
-    submenu_status_item "3" "Настройки WireGuard (повторы и blob)"
-    submenu_status_item "4" "Фейки для всех QUIC-initial на 443 порту." "$quic_value" "$quic_color"
-    if keenetic_policy_ndmc_is_supported; then
-      keenetic_status="$(get_keenetic_policy_status)"
-      case "$keenetic_status" in
-        "Не задана"|"") keenetic_color="yellow" ;;
-        *) keenetic_color="green" ;;
-      esac
-      submenu_status_item "5" "Настройка Keenetic-политики для nfqws2." "$keenetic_status" "$keenetic_color"
-    fi
-    wd_status="$(watchdog_status_text)"
-    case "$wd_status" in
-      работает) wd_color="green" ;;
-      выключен) wd_color="red" ;;
-      *) wd_color="yellow" ;;
-    esac
-    submenu_status_item "6" "Watchdog zapret2: перезапуск при падении/OOM." "$wd_status" "$wd_color"
-    if [ "$(config_get_var /opt/zapret2/config Z2R_WSSIZE_RAMP_ENABLE)" = 1 ]; then
-      wssize_value="включен"; wssize_color="green"
-    else
-      wssize_value="выключен"; wssize_color="red"
-    fi
-    submenu_status_item "7" "Экспериментальный wssize_ramp (список Googlevideo)." "$wssize_value" "$wssize_color"
-    submenu_item "8" "Обновить центральный список IPv4 Googlevideo. Сейчас: $(googlevideo_ips_count)"
-    if googlevideo_local_collection_supported "${OSystem:-}"; then
-      case "$(googlevideo_openwrt_dnsmasq_state)" in
-        enabled) googlevideo_collect_value="listener запущен" ;;
-        disabled) googlevideo_collect_value="listener не запущен" ;;
-        *) googlevideo_collect_value="недоступен; используется центральный список" ;;
-      esac
-      case "${OSystem:-}" in
-        WRT) googlevideo_collect_label="OpenWrt: локальный сбор через UBus." ;;
-        entware) googlevideo_collect_label="Entware: пассивный локальный сбор DNS." ;;
-        *) googlevideo_collect_label="VPS: пассивный захват DNS через AF_PACKET." ;;
-      esac
-      submenu_status_item "9" "$googlevideo_collect_label" "$googlevideo_collect_value" "cyan"
-      submenu_status_item "" "Последний захваченный DNS-ответ." "$(googlevideo_local_last_observation)" "gray"
-      submenu_status_item "" "Локально обнаружено адресов." "$(googlevideo_local_kernel_ips | wc -l | tr -d ' ')" "gray"
-      submenu_item "10" "Принудительно отправить новые локальные IP на сервер"
-    fi
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " ans || ans=""
+    ui_menu_read "Дополнительные настройки" _advanced_settings_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
     case "$ans" in
       "1")
         if menu_action_toggle_reasm_disable; then
@@ -3007,6 +3105,25 @@ googlevideo_upload_local_manual() {
   return 1
 }
 
+_wssize_ramp_submenu_draw() {
+  echo -e "${cyan}--- Экспериментальный wssize_ramp (Googlevideo) ---${plain}"
+  echo ""
+  echo -e "${yellow}Зажимает приёмное окно TCP на рукопожатиях к googlevideo: сервер${plain}"
+  echo -e "${yellow}первые секунды шлёт мелкие TLS-записи, которые DPI не может собрать${plain}"
+  echo -e "${yellow}в узнаваемый поток. Работает по списку IP (сейчас: ${plain}${green}${count}${yellow}).${plain}"
+  echo ""
+  if [ "$enabled" = 1 ]; then
+    submenu_status_item "1" "Включить/выключить" "включен" green
+  else
+    submenu_status_item "1" "Включить/выключить" "выключен" red
+  fi
+  submenu_status_item "2" "Режим после расхождения соединения" "$mode" green
+  submenu_status_item "3" "Scale — насколько зажимать окно (0-14)" "$scale" green
+  echo ""
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 wssize_ramp_submenu() {
   local cfg=/opt/zapret2/config enabled mode scale count ans
   local new_enabled new_mode new_scale
@@ -3019,24 +3136,9 @@ wssize_ramp_submenu() {
     scale="$(config_get_var "$cfg" Z2R_WSSIZE_RAMP_SCALE)" || scale=""
     [ -n "$scale" ] || scale=1
     count="$(googlevideo_ips_count 2>/dev/null || echo 0)"
-    clear -x
-    echo -e "${cyan}--- Экспериментальный wssize_ramp (Googlevideo) ---${plain}"
-    echo ""
-    echo -e "${yellow}Зажимает приёмное окно TCP на рукопожатиях к googlevideo: сервер${plain}"
-    echo -e "${yellow}первые секунды шлёт мелкие TLS-записи, которые DPI не может собрать${plain}"
-    echo -e "${yellow}в узнаваемый поток. Работает по списку IP (сейчас: ${plain}${green}${count}${yellow}).${plain}"
-    echo ""
-    if [ "$enabled" = 1 ]; then
-      submenu_status_item "1" "Включить/выключить" "включен" green
-    else
-      submenu_status_item "1" "Включить/выключить" "выключен" red
-    fi
-    submenu_status_item "2" "Режим после расхождения соединения" "$mode" green
-    submenu_status_item "3" "Scale — насколько зажимать окно (0-14)" "$scale" green
-    echo ""
-    submenu_item "0" "Назад"
-    echo ""
-    read -re -p "Ваш выбор: " ans || ans=""
+    [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
+    ui_menu_read "Экспериментальный wssize_ramp (Googlevideo)" _wssize_ramp_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
     new_enabled="$enabled"; new_mode="$mode"; new_scale="$scale"
     case "$ans" in
       "1") [ "$enabled" = 1 ] && new_enabled=0 || new_enabled=1 ;;
@@ -3062,24 +3164,28 @@ wssize_ramp_submenu() {
 }
 
 # Выбор режима: 1 = Full, 2 = Lite, 0 = отмена. stdout — new mode или "" (отмена).
+__wssize_ramp_ask_mode_draw() {
+  echo -e "${cyan}--- wssize_ramp: режим работы ---${plain}"
+  echo ""
+  submenu_status_item "" "Текущий режим" "$cur" green
+  echo ""
+  submenu_item "1" "Full — после расхождения окно TCP возвращается к норме"
+  submenu_item "2" "Lite — после расхождения поток вообще не трогается"
+  submenu_item "0" "Отмена"
+  echo ""
+  echo -e "${yellow}Full: скорость полностью восстанавливается — зажим действует только${plain}"
+  echo -e "${yellow}в начале соединения (до получения open байт от сервера). Рекомендуется.${plain}"
+  echo -e "${yellow}Lite: окно остаётся зажатым до конца соединения — вмешательство${plain}"
+  echo -e "${yellow}минимально, но скорость загрузки видео остаётся заниженной.${plain}"
+  echo ""
+}
+
 _wssize_ramp_ask_mode() {
   local cur="$1" choice
   while true; do
-    clear -x >&2
-    echo -e "${cyan}--- wssize_ramp: режим работы ---${plain}" >&2
-    echo "" >&2
-    submenu_status_item "" "Текущий режим" "$cur" green >&2
-    echo "" >&2
-    submenu_item "1" "Full — после расхождения окно TCP возвращается к норме" >&2
-    submenu_item "2" "Lite — после расхождения поток вообще не трогается" >&2
-    submenu_item "0" "Отмена" >&2
-    echo "" >&2
-    echo -e "${yellow}Full: скорость полностью восстанавливается — зажим действует только${plain}" >&2
-    echo -e "${yellow}в начале соединения (до получения open байт от сервера). Рекомендуется.${plain}" >&2
-    echo -e "${yellow}Lite: окно остаётся зажатым до конца соединения — вмешательство${plain}" >&2
-    echo -e "${yellow}минимально, но скорость загрузки видео остаётся заниженной.${plain}" >&2
-    echo "" >&2
-    read -re -p "Ваш выбор: " choice || choice=""
+    [ "${Z2R_TUI_MODE:-0}" = 1 ] || clear -x >&2
+    ui_menu_read "wssize_ramp: режим работы" __wssize_ramp_ask_mode_draw "${choice:-}" >&2
+    choice=$MENU_ANSWER
     case "$choice" in
       "1") echo full; return 0 ;;
       "2") echo lite; return 0 ;;
@@ -3116,17 +3222,21 @@ _wssize_ramp_ask_scale() {
   done
 }
 
+_keenetic_policy_submenu_draw() {
+  echo -e "${cyan}--- Keenetic Policy ---${plain}"
+  echo -e "Текущее состояние: ${green}$(get_keenetic_policy_status)${plain}"
+  echo ""
+  submenu_item "1" "Задать или очистить имя политики"
+  submenu_item "2" "$( [ "$(get_keenetic_policy_mode_label)" = "Все, кроме устройств из политики" ] && echo 'Переключить режим на "Только устройства из политики"' || echo 'Переключить режим на "Все, кроме устройств из политики"' )"
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 keenetic_policy_submenu() {
   while true; do
-    clear -x
-    echo -e "${cyan}--- Keenetic Policy ---${plain}"
-    echo -e "Текущее состояние: ${green}$(get_keenetic_policy_status)${plain}"
-    echo ""
-    submenu_item "1" "Задать или очистить имя политики"
-    submenu_item "2" "$( [ "$(get_keenetic_policy_mode_label)" = "Все, кроме устройств из политики" ] && echo 'Переключить режим на "Только устройства из политики"' || echo 'Переключить режим на "Все, кроме устройств из политики"' )"
-    submenu_item "0" "Назад"
-    echo ""
-    read -re -p "Ваш выбор: " ans || ans=""
+    [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
+    ui_menu_read "Keenetic Policy" _keenetic_policy_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
     case "$ans" in
       "1") menu_action_set_keenetic_policy_name || true; pause_enter ;;
       "2") menu_action_toggle_keenetic_policy_mode || true; pause_enter ;;
@@ -3136,28 +3246,31 @@ keenetic_policy_submenu() {
   done
 }
 
+_backup_submenu_draw() {
+  count="$(backup_count_archives)"
+  echo -e "${cyan}--- Управление бэкапами ---${plain}"
+  echo -e "${yellow}Каталог: ${plain}${green}/opt/zator_backup${plain}"
+  echo -e "${yellow}Архивов: ${plain}${green}${count}${plain}"
+  if [ "$block_full" = "1" ]; then
+    echo -e "${yellow}Режим: контекст обновления (полное восстановление заблокировано).${plain}"
+  fi
+  echo ""
+  submenu_item "1" "Создать новый бэкап"
+  submenu_item "2" "Восстановить из бэкапа"
+  submenu_item "3" "Удалить старые бэкапы"
+  submenu_item "0" "Назад"
+  echo ""
+}
+
 backup_submenu() {
   # $1 (block_full) — 1 = контекст обновления: в восстановлении скрывается режим
   # «Полное» (защита обновлённого config). По умолчанию 0 (все режимы доступны).
   local block_full="${1:-0}"
   local count
   while true; do
-    clear -x
-    count="$(backup_count_archives)"
-    echo -e "${cyan}--- Управление бэкапами ---${plain}"
-    echo -e "${yellow}Каталог: ${plain}${green}/opt/zator_backup${plain}"
-    echo -e "${yellow}Архивов: ${plain}${green}${count}${plain}"
-    if [ "$block_full" = "1" ]; then
-      echo -e "${yellow}Режим: контекст обновления (полное восстановление заблокировано).${plain}"
-    fi
-    echo ""
-    submenu_item "1" "Создать новый бэкап"
-    submenu_item "2" "Восстановить из бэкапа"
-    submenu_item "3" "Удалить старые бэкапы"
-    submenu_item "0" "Назад"
-    echo ""
-
-    read -re -p "Ваш выбор: " ans || ans=""
+    [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
+    ui_menu_read "Управление бэкапами" _backup_submenu_draw "${ans:-}"
+    ans=$MENU_ANSWER
 
     case "$ans" in
       "1")
@@ -3180,8 +3293,7 @@ backup_submenu() {
   done
 }
 
-beginner_guide_menu() {
-  clear -x
+_beginner_guide_draw() {
   echo -e "${Bblue}${Fplain} Не знаешь, с чего начать? Есть проблемы? ${plain}"
   echo ""
   echo -e "${Fcyan}Что делает проект${plain}"
@@ -3275,5 +3387,15 @@ beginner_guide_menu() {
   echo -e "- Шапка меню (Город/провайдер, ${yellow}Платформа${plain}, ${yellow}Аптайм${plain}, ${yellow}RAM${plain}, версии config/zator/zapret2) —"
   echo -e "  экспресс-диагностика: обращаясь за помощью, копируй её целиком."
   echo ""
-  pause_enter
+}
+
+beginner_guide_menu() {
+  if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then
+    local tui_follow_initial=0
+    tui_select 'Не знаешь, с чего начать?' '' '' '' '' _beginner_guide_draw
+  else
+    clear -x
+    _beginner_guide_draw
+    pause_enter
+  fi
 }

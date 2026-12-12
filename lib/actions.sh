@@ -297,6 +297,19 @@ menu_action_toggle_reasm_disable() {
   return 0
 }
 
+_tls_blob_global_draw() {
+  echo -e "${yellow}Текущий режим blob: ${plain}${current_mode}"
+  echo -e "${yellow}Текущий файл для maxru: ${plain}${current_blob}"
+  echo -e "${yellow}Выберите blob для TLS-стратегий:${plain}"
+  echo "1. fake_default_tls (встроенный)"
+  i=1
+  for b in "${blobs[@]}"; do
+    i=$((i+1))
+    echo "$i. $b"
+  done
+  echo "0. Отмена"
+}
+
 menu_action_set_tls_blob() {
   local cfg="/opt/zapret2/config"
   local fake_dir="/opt/zator/files/fake"
@@ -350,17 +363,8 @@ menu_action_set_tls_blob() {
     fake_default_tls) current_mode="fake_default_tls (встроенный)" ;;
   esac
 
-  echo -e "${yellow}Текущий режим blob: ${plain}${current_mode}"
-  echo -e "${yellow}Текущий файл для maxru: ${plain}${current_blob}"
-  echo -e "${yellow}Выберите blob для TLS-стратегий:${plain}"
-  echo "1. fake_default_tls (встроенный)"
-  i=1
-  for b in "${blobs[@]}"; do
-    i=$((i+1))
-    echo "$i. $b"
-  done
-  echo "0. Отмена"
-  read -re -p "Ваш выбор: " choice || choice=""
+  ui_menu_read "TLS: глобальный блоб" _tls_blob_global_draw 0 "Ваш выбор: "
+  choice=$MENU_ANSWER
 
   if [ "$choice" = "0" ] || [ -z "$choice" ]; then
     echo "Отменено."
@@ -511,6 +515,17 @@ menu_action_wg_repeats() {
 
 # Смена blob-файла для стратегии WireGuard.
 # Показывает только файлы вида wg_initial_fake_* и позволяет выбрать по номеру.
+_wg_blob_draw() {
+  echo -e "${yellow}Текущий blob для WireGuard: ${plain}${current_blob}"
+  echo -e "${yellow}Выберите файл blob для WireGuard:${plain}"
+  i=0
+  for b in "${blobs[@]}"; do
+    i=$((i+1))
+    echo "$i. $b"
+  done
+  echo "0. Отмена"
+}
+
 menu_action_set_wg_blob() {
   local cfg
   local fake_dir="/opt/zator/files/fake"
@@ -563,15 +578,8 @@ menu_action_set_wg_blob() {
   current_blob="$(sed -n -E 's#.*--blob=fakewgblob:@/opt/(zapret2|zator)/files/fake/([^[:space:]]+).*#\2#p' "$cfg" | head -n1)"
   [ -z "$current_blob" ] && current_blob="не найден в конфиге"
 
-  echo -e "${yellow}Текущий blob для WireGuard: ${plain}${current_blob}"
-  echo -e "${yellow}Выберите файл blob для WireGuard:${plain}"
-  i=0
-  for b in "${blobs[@]}"; do
-    i=$((i+1))
-    echo "$i. $b"
-  done
-  echo "0. Отмена"
-  read -re -p "Ваш выбор: " choice || choice=""
+  ui_menu_read "WireGuard: блоб" _wg_blob_draw 0 "Ваш выбор: "
+  choice=$MENU_ANSWER
 
   if [ "$choice" = "0" ] || [ -z "$choice" ]; then
     echo "Отменено."
@@ -967,6 +975,23 @@ ports_add() {
 
 # Просмотр и удаление пользовательских портов (tcp|udp).
 # Показываются только порты слева от якоря (80/443) — их и можно удалить.
+_ports_manage_draw() {
+  echo -e "${cyan}--- Пользовательские ${label} порты ---${plain}"
+  echo -e "Полная строка $var: ${green}$line${plain}"
+  echo ""
+
+  echo -e "${yellow}Добавленные порты (можно удалить только эти):${plain}"
+  echo ""
+  i=1
+  for p in "${ports[@]}"; do
+    printf "  ${Fcyan}%s.${plain} ${green}%s${plain}\n" "$i" "$p"
+    i=$((i+1))
+  done
+  echo ""
+  echo -e "Введите номер порта для удаления, ${Fyellow}0${plain} - назад."
+  if [ "${Z2R_TUI_MODE:-0}" = 1 ]; then submenu_item "0" "Назад"; fi
+}
+
 ports_manage() {
   if [ ! -f /opt/zapret2/config ]; then
     echo -e "${red}Не найден /opt/zapret2/config — сначала установите zapret2 (п.5).${plain}"
@@ -981,33 +1006,24 @@ ports_manage() {
   label="$(ports_proto_label "$proto")"
 
   while true; do
-    clear -x
+    [ "${Z2R_TUI_MODE:-0}" = 1 ] || clear -x
     line="$(config_get_var "$cfg" "$var")"
     ports_split "$line" "$anchor"
     ports=()
     [ -n "$_PORTS_USER" ] && IFS=',' read -ra ports <<< "$_PORTS_USER"
 
-    echo -e "${cyan}--- Пользовательские ${label} порты ---${plain}"
-    echo -e "Полная строка $var: ${green}$line${plain}"
-    echo ""
-
     if [ "${#ports[@]}" -eq 0 ]; then
+      echo -e "${cyan}--- Пользовательские ${label} порты ---${plain}"
+      echo -e "Полная строка $var: ${green}$line${plain}"
+      echo ""
       echo -e "${yellow}Нет добавленных ${label} портов.${plain}"
       echo ""
       pause_enter
       return 0
     fi
 
-    echo -e "${yellow}Добавленные порты (можно удалить только эти):${plain}"
-    echo ""
-    i=1
-    for p in "${ports[@]}"; do
-      printf "  ${Fcyan}%s.${plain} ${green}%s${plain}\n" "$i" "$p"
-      i=$((i+1))
-    done
-    echo ""
-    echo -e "Введите номер порта для удаления, ${Fyellow}0${plain} - назад."
-    read -re -p "Ваш выбор: " choice || choice=""
+    ui_menu_read "Пользовательские ${label} порты" _ports_manage_draw "${choice:-}"
+    choice=$MENU_ANSWER
 
     case "$choice" in
       "0"|"")
@@ -1104,6 +1120,17 @@ backup_count_archives() {
   printf '%s' "$n"
 }
 
+_backup_pick_archive_draw() {
+  echo -e "${yellow}Доступные архивы бэкапов:${plain}"
+  i=0
+  while IFS= read -r f; do
+    i=$((i+1))
+    printf "  ${Fcyan}%s.${plain} ${green}%s${plain}\n" "$i" "$(basename "$f")"
+  done < "$list_file"
+  echo -e "  ${Fyellow}0.${plain} ${Fyellow}Отмена${plain}"
+  echo ""
+}
+
 backup_pick_archive() {
   local prompt="$1"
   local list_file count choice i selected
@@ -1120,15 +1147,8 @@ backup_pick_archive() {
     return 1
   fi
 
-  echo -e "${yellow}Доступные архивы бэкапов:${plain}"
-  i=0
-  while IFS= read -r f; do
-    i=$((i+1))
-    printf "  ${Fcyan}%s.${plain} ${green}%s${plain}\n" "$i" "$(basename "$f")"
-  done < "$list_file"
-  echo -e "  ${Fyellow}0.${plain} ${Fyellow}Отмена${plain}"
-  echo ""
-  read -re -p "$prompt" choice || choice=""
+  ui_menu_read "Архивы бэкапов" _backup_pick_archive_draw "${choice:-}" "$prompt"
+  choice=$MENU_ANSWER
 
   if [ "$choice" = "0" ] || [ -z "$choice" ]; then
     rm -f "$list_file"
@@ -1784,6 +1804,22 @@ menu_action_backup_restore_smart() {
 # Режим 3 — умный перенос: живой config НЕ заменяется; из бэкапа точечно
 #   переносятся порты NFQWS2_PORTS_*, blob-файлы (по совпадению имён) и флаги
 #   пунктов 13/18/19/20 через штатные sed-паттерны проекта.
+_backup_restore_mode_draw() {
+  echo -e "${yellow}Режим восстановления:${plain}"
+  if [ "$block_full" = "1" ]; then
+    # Контекст обновления: полное восстановление заблокировано.
+    echo -e "  ${Fcyan}2${plain} — ${green}Только списки доменов и номера стратегий${plain} (config не затрагивается)"
+    echo -e "  ${Fcyan}3${plain} — ${green}Умный перенос настроек${plain} (config не заменяется; переносятся порты, blob'ы, флаги п.13/18/19/20)"
+    echo -e "  ${Fyellow}0${plain} — ${Fyellow}Отмена${plain}"
+    echo -e "${yellow}(Полное восстановление заблокировано: обновлённый config защищён от перезаписи старым файлом из архива.)${plain}"
+  else
+    echo -e "  ${Fcyan}1${plain} — ${green}Полное${plain} (config + списки доменов + номера стратегий)"
+    echo -e "  ${Fcyan}2${plain} — ${green}Только списки доменов и номера стратегий${plain} (config не затрагивается)"
+    echo -e "  ${Fcyan}3${plain} — ${green}Умный перенос настроек${plain} (config не заменяется; переносятся порты, blob'ы, флаги п.13/18/19/20)"
+    echo -e "  ${Fyellow}0${plain} — ${Fyellow}Отмена${plain}"
+  fi
+}
+
 menu_action_backup_restore() {
   # $1 (preset_archive) — необязательный путь к архиву; если задан, выбор из
   #   списка пропускается (используется при восстановлении из только что
@@ -1812,20 +1848,8 @@ menu_action_backup_restore() {
   # Выбор режима восстановления. В контексте обновления (block_full=1) режим
   # «Полное» (1) недоступен иначе маразм, не надо заменять обновленынй конфиг на старый
   while true; do
-    echo -e "${yellow}Режим восстановления:${plain}"
-    if [ "$block_full" = "1" ]; then
-      # Контекст обновления: полное восстановление заблокировано.
-      echo -e "  ${Fcyan}2${plain} — ${green}Только списки доменов и номера стратегий${plain} (config не затрагивается)"
-      echo -e "  ${Fcyan}3${plain} — ${green}Умный перенос настроек${plain} (config не заменяется; переносятся порты, blob'ы, флаги п.13/18/19/20)"
-      echo -e "  ${Fyellow}0${plain} — ${Fyellow}Отмена${plain}"
-      echo -e "${yellow}(Полное восстановление заблокировано: обновлённый config защищён от перезаписи старым файлом из архива.)${plain}"
-    else
-      echo -e "  ${Fcyan}1${plain} — ${green}Полное${plain} (config + списки доменов + номера стратегий)"
-      echo -e "  ${Fcyan}2${plain} — ${green}Только списки доменов и номера стратегий${plain} (config не затрагивается)"
-      echo -e "  ${Fcyan}3${plain} — ${green}Умный перенос настроек${plain} (config не заменяется; переносятся порты, blob'ы, флаги п.13/18/19/20)"
-      echo -e "  ${Fyellow}0${plain} — ${Fyellow}Отмена${plain}"
-    fi
-    read -re -p "Ваш выбор: " mode || mode=""
+    ui_menu_read "Режим восстановления" _backup_restore_mode_draw 0 "Ваш выбор: "
+    mode=$MENU_ANSWER
     case "$mode" in
       2|3) break ;;
       1)

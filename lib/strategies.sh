@@ -896,6 +896,31 @@ domain_list_read() {
     done < "$file"
 }
 
+_domain_list_manage_draw() {
+  echo -e "${cyan}--- $title ---${plain}"
+  echo ""
+
+  echo -e "${yellow}$list_text${plain}"
+  echo ""
+  i=1
+  for d in "${domains[@]}"; do
+      if [ "$with_strategy" = "1" ]; then
+          strat="$(orch_locked_get "$d" "tls")"
+          if printf "%s" "$strat" | grep -Eq '^[0-9]+$' && [ "$strat" -gt 0 ]; then
+              printf "  ${Fcyan}%s.${plain} ${green}%s${plain} [стратегия ${Fcyan}%s${plain}]\n" "$i" "$d" "$strat"
+          else
+              printf "  ${Fcyan}%s.${plain} ${green}%s${plain} [${yellow}Стратегии RKN${plain}]\n" "$i" "$d"
+          fi
+      else
+          printf "  ${Fcyan}%s.${plain} ${green}%s${plain}\n" "$i" "$d"
+      fi
+      i=$((i+1))
+  done
+  echo ""
+  echo -e "Введите номер ${item_genitive} для удаления, ${Fyellow}0${plain} - назад."
+  if [ "${Z2R_TUI_MODE:-0}" = 1 ]; then submenu_item "0" "Назад"; fi
+}
+
 domain_list_manage() {
     local file="$1" title="$2" empty_text="$3" list_text="$4" remove_message="$5" with_strategy="$6"
     local item_genitive="${7:-домена}"    # для фразы "Введите номер ..."
@@ -906,37 +931,19 @@ domain_list_manage() {
 
     domain_list_prepare "$file"
     while true; do
-        clear -x
-        echo -e "${cyan}--- $title ---${plain}"
-        echo ""
-
+        [ "${Z2R_TUI_MODE:-0}" = 1 ] || clear -x
         domain_list_read "$file"
         if [ "${#domains[@]}" -eq 0 ]; then
+            echo -e "${cyan}--- $title ---${plain}"
+            echo ""
             echo -e "${yellow}$empty_text${plain}"
             echo ""
             pause_enter
             return 0
         fi
 
-        echo -e "${yellow}$list_text${plain}"
-        echo ""
-        i=1
-        for d in "${domains[@]}"; do
-            if [ "$with_strategy" = "1" ]; then
-                strat="$(orch_locked_get "$d" "tls")"
-                if printf "%s" "$strat" | grep -Eq '^[0-9]+$' && [ "$strat" -gt 0 ]; then
-                    printf "  ${Fcyan}%s.${plain} ${green}%s${plain} [стратегия ${Fcyan}%s${plain}]\n" "$i" "$d" "$strat"
-                else
-                    printf "  ${Fcyan}%s.${plain} ${green}%s${plain} [${yellow}Стратегии RKN${plain}]\n" "$i" "$d"
-                fi
-            else
-                printf "  ${Fcyan}%s.${plain} ${green}%s${plain}\n" "$i" "$d"
-            fi
-            i=$((i+1))
-        done
-        echo ""
-        echo -e "Введите номер ${item_genitive} для удаления, ${Fyellow}0${plain} - назад."
-        read -re -p "Ваш выбор: " choice || choice=""
+        ui_menu_read "$title" _domain_list_manage_draw "${choice:-}"
+        choice=$MENU_ANSWER
 
         case "$choice" in
             "0"|"")

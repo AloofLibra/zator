@@ -23,6 +23,31 @@ submenu_item() {
   fi
 }
 
+# В классике — тот же запрос; TUI показывает две кнопки и безопасный фокус.
+ui_delete_confirm() {
+  local question="$1"
+  if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then
+    # Ответ уже получен в модальном окне главного меню.
+    del_confirm=${TUI_DELETE_CHOICE:-0}
+    TUI_DELETE_CHOICE=''
+  else
+    read -re -p $'\033[33m'"$question"$' Введите 5 - подтвердить удаление, 0 - отмена: \033[0m' del_confirm || del_confirm=""
+  fi
+}
+
+# Один и тот же вывод пунктов и один dispatcher для двух интерфейсов.
+# Функция отрисовки только читает вычисленное вызывающим меню состояние.
+ui_menu_read() {
+  local menu_title="$1" menu_render="$2" previous="${3:-}"
+  if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then
+    tui_select "$menu_title" "$("$menu_render")" '' "$previous" || TUI_ANSWER=0
+    MENU_ANSWER=$TUI_ANSWER
+  else
+    "$menu_render"
+    read -re -p "${4-Ваш выбор: }" MENU_ANSWER || MENU_ANSWER=''
+  fi
+}
+
 # Пункт подменю с нейтральным текстом и значением «Сейчас:» цветом статуса:
 # $1=ключ, $2=текст пункта, $3=значение (пусто — пункт без статуса), $4=статус
 # (green|red|yellow).

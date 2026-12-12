@@ -217,7 +217,8 @@ done
 assert_not_contains "$(auto_pair_block "$CFG" "" 3)" '^--hostlist=' "AUTO_3 must not inherit standard RKN hostlists"
 assert_not_contains "$(auto_pair_block "$CFG" "" 9)" 'circular_quality:key=9:.*allow_nohost' "AUTO_9 must not use allow_nohost"
 
-strategy_menu="$(sed -n '/^strategies_submenu()/,/^}/p' "$REPO_DIR/lib/submenus.sh")"
+# Вывод и обработчики стратегии разделены, но используются обоими интерфейсами.
+strategy_menu="$(sed -n '/^_strategies_submenu_draw()/,/^}/p; /^strategies_submenu()/,/^}/p' "$REPO_DIR/lib/submenus.sh")"
 for menu_id in 1 2 3 4 5 6 7 8 9 10 11; do
   [ "$(printf '%s\n' "$strategy_menu" | grep -Ec "submenu_item \"[[:space:]]*${menu_id}\"[[:space:]]")" -eq 1 ] || fail "strategy menu item $menu_id changed numbering"
 done
@@ -605,7 +606,9 @@ awk '/^z2r_repo_get\(\) \{/,/^\}/' "$REPO_DIR/z2r.sh" | grep -q 'ZATOR_ROOT"/\*'
 
 # Googlevideo collector assets may be present on reinstall-skip while the
 # zapret2 custom callback is missing; get_repo must restore that callback.
-awk '/^get_repo\(\) \{/,/^\}/' "$REPO_DIR/z2r.sh" | grep -q 'WSSIZE_RAMP_FIREWALL' \
+# Не используем grep -q после awk под pipefail: большой блок get_repo
+# иначе даёт SIGPIPE даже при найденном маркере.
+awk '/^get_repo\(\) \{/,/^\}/ { if (/WSSIZE_RAMP_FIREWALL/) found=1 } END { exit !found }' "$REPO_DIR/z2r.sh" \
   || fail "get_repo reinstall-skip does not restore the wssize firewall/listener hook"
 
 echo "profile_lock smoke ok"
