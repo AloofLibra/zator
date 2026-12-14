@@ -384,7 +384,18 @@ install_launcher() {
         (
             tempdir=$(mktemp -d "${BIN_PATH}.XXXXXX") || exit 1
             trap 'rm -rf "$tempdir"' EXIT
-            ln -s zator "$tempdir/z2r" && mv -f "$tempdir/z2r" "$BIN_PATH"
+            if ln -s zator "$tempdir/z2r" 2>/dev/null; then
+                mv -f "$tempdir/z2r" "$BIN_PATH"
+            else
+                # ФС без симлинков (MSYS/git-bash без прав, ряд NAS): лёгкая
+                # обёртка, всегда выполняющая актуальный zator рядом. В отличие
+                # от копии не устаревает после self-update (заменяется только zator).
+                printf '%s\n' '#!/bin/sh' \
+                    'me=$(command -v -- "$0" 2>/dev/null) || me=$0' \
+                    'd=$(CDPATH= cd -- "$(dirname -- "$me")" 2>/dev/null && pwd) || exit 1' \
+                    'exec "$d/zator" "$@"' > "$tempdir/z2r" &&
+                    chmod 755 "$tempdir/z2r" && mv -f "$tempdir/z2r" "$BIN_PATH"
+            fi
         ) || return 1
     fi
 }

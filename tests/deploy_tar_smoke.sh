@@ -813,7 +813,12 @@ grep -q 'OFFLINE_READY version=1.0.5.1-reasm-fix' "$OFFLINE_DIR/install.out" || 
 grep -q '^TRACKING="offline-1.0.5.1-reasm-fix"$' "$OFFLINE_DIR/optroot/zator/extra_strats/cache/deploy/version.env" || fail "офлайн: TRACKING не закреплён"
 grep -q '^AUTOUPDATE=off$' "$OFFLINE_DIR/optroot/z2r.conf" || fail "офлайн: AUTOUPDATE не выключен"
 [ -f "$OFFLINE_DIR/bin/z2r" ] || fail "офлайн: команда z2r не установлена"
-[ "$(readlink "$OFFLINE_DIR/bin/z2r")" = zator ] || fail "офлайн: z2r не указывает на zator"
+if [ -L "$OFFLINE_DIR/bin/z2r" ]; then
+  [ "$(readlink "$OFFLINE_DIR/bin/z2r")" = zator ] || fail "офлайн: z2r не указывает на zator"
+else
+  # ФС без симлинков (MSYS): z2r — исполняемая обёртка на соседний zator.
+  [ -x "$OFFLINE_DIR/bin/z2r" ] || fail "офлайн: z2r не исполняемая"
+fi
 cmp "$OFFLINE_DIR/bin/zator" "$REPO_DIR/zator" || fail "офлайн: установлен другой launcher"
 for offline_cmd in zator z2r; do
   Z2R_INSTALL_DIR="$OFFLINE_DIR/optroot" Z2R_BIN_PATH="$OFFLINE_DIR/bin/z2r" Z2R_NO_EXEC=1 \

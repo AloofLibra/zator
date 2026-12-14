@@ -8,7 +8,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if [ -z "${SMOKE_DIST:-}" ]; then
   SMOKE_DIST=$work/dist
-  node "$repo/webui-src/scripts/pack-zator-tar.mjs" --version=launcher-smoke --out "$SMOKE_DIST" >/dev/null
+  # node под MSYS понимает только нативные пути: /tmp/... превращается в корень диска
+  dist_out="$SMOKE_DIST"
+  command -v cygpath >/dev/null 2>&1 && dist_out="$(cygpath -w "$SMOKE_DIST")"
+  (cd "$repo/webui-src" && node scripts/pack-zator-tar.mjs --version=launcher-smoke --out "$dist_out") >/dev/null
 fi
 export REPO_FIXTURE=$repo RELEASE_FIXTURE=$SMOKE_DIST
 export LAUNCHER_FIXTURE=$repo/zator NET_LOG=$work/net.log
@@ -58,8 +61,14 @@ setup() {
   : > "$NET_LOG"
 }
 check_alias() {
-  test "$(readlink "$Z2R_BIN_PATH")" = zator
-  cmp "$Z2R_BIN_PATH" "${Z2R_BIN_PATH%/*}/zator"
+  if [ -L "$Z2R_BIN_PATH" ]; then
+    test "$(readlink "$Z2R_BIN_PATH")" = zator
+    cmp "$Z2R_BIN_PATH" "${Z2R_BIN_PATH%/*}/zator"
+  else
+    # ФС без симлинков (MSYS/git-bash): z2r — обёртка на соседний zator.
+    # Строгая проверка симлинка и диспетчеризации — в WSL/Linux-прогоне.
+    test -x "$Z2R_BIN_PATH"
+  fi
 }
 
 setup clean
@@ -91,7 +100,13 @@ if [ -n "$old" ]; then grep -Fxq "$legacy" "$NET_LOG"; fi
 grep -Fxq "$canonical" "$NET_LOG"
 { cat "$repo/zator"; printf '\n# second version fixture\n'; } > "$work/new"
 LAUNCHER_FIXTURE="$work/new" "${Z2R_BIN_PATH%/*}/zator" check
-cmp "$Z2R_BIN_PATH" "$work/new"
+# Симлинковый z2r сам отражает обновление zator; обёртка (ФС без симлинков)
+# всегда выполняет актуальный zator — проверяем, что обновлён именно он.
+if [ -L "$Z2R_BIN_PATH" ]; then
+  cmp "$Z2R_BIN_PATH" "$work/new"
+else
+  cmp "${Z2R_BIN_PATH%/*}/zator" "$work/new"
+fi
 cmp "$conf" "$work/expected-conf"
 cmp "$version" "$work/pin"
 echo 'legacy migration and repeat self-update: ok'
@@ -128,12 +143,25 @@ echo 'raw fallback: ok'
 
 setup conflict
 foreign=${Z2R_BIN_PATH%/*}/zator
-printf '\177ELF test fixture\n' > "$foreign"
+# Фиктивный «чужой» zator. Shebang-скрипт, а не ELF: в MSYS/git-bash sh'овский
+# `command -v` находит по PATH только исполняемые (или shebang-) файлы, и NTFS
+# не даёт выставить unix exec-bit; Linux находит оба варианта (chmod ниже).
+printf '#!/bin/sh\n# foreign zator fixture\nexit 0\n' > "$foreign"
 chmod 751 "$foreign"
 cp -p "$foreign" "$work/foreign"
 Z2R_LAUNCHER_INSTALL_ONLY=1 sh "$repo/zator"
 cmp "$foreign" "$work/foreign"
-test "$(stat -c %a "$foreign")" = 751
+# Точные биты режима осмысленны только на ФС, где chmod/stat работают по-Unix
+# (Linux). Под MSYS/NTFS режимы эмулируются и не сохраняются побитово, там
+# проверка сводится к сохранности содержимого (cmp выше). Проба в том же
+# каталоге, что и foreign, чтобы не гадать о файловой системе.
+probe_mode="${Z2R_BIN_PATH%/*}/.mode_probe"
+: > "$probe_mode"
+chmod 751 "$probe_mode" 2>/dev/null
+if [ "$(stat -c %a "$probe_mode" 2>/dev/null)" = 751 ]; then
+  test "$(stat -c %a "$foreign")" = 751
+fi
+rm -f "$probe_mode"
 test ! -L "$Z2R_BIN_PATH"
 cmp "$Z2R_BIN_PATH" "$repo/zator"
 # Also leave a foreign zator earlier in PATH unshadowed.
@@ -151,5 +179,9 @@ printf '%s\n' '#!/bin/sh' 'case "${1:-}" in' \
 chmod 755 "${Z2R_BIN_PATH%/*}/zator"
 Z2R_LAUNCHER_INSTALL_ONLY=1 sh "$repo/zator"
 check_alias
-cmp "$Z2R_BIN_PATH" "$repo/zator"
+if [ -L "$Z2R_BIN_PATH" ]; then
+  cmp "$Z2R_BIN_PATH" "$repo/zator"
+else
+  cmp "${Z2R_BIN_PATH%/*}/zator" "$repo/zator"
+fi
 echo 'exact old TUI wrapper replaced: ok'
