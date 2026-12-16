@@ -166,7 +166,7 @@ export const applySetting = {
   wssize_ramp: (settings: WssizeRampSettings) =>
     api<ApplyResult & WssizeRampSettings>('/cgi-bin/settings.cgi',
       formBody({ setting: 'wssize_ramp', value: settings.enabled ? '1' : '0',
-        mode: settings.mode, scale: String(settings.scale) })),
+        mode: settings.mode, scale: String(settings.scale), probe: settings.probe ?? 'data' })),
 }
 
 export const fetchDomainsList = (list: string) =>

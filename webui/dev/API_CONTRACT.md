@@ -383,8 +383,9 @@ fallback `rr2---sn-4g5ednly.googlevideo.com`).
 | `ports` | `api_ports_get` | пользовательские порты NFQWS2 |
 | `provider` | `api_provider_get` | провайдер (cache/provider.txt) |
 
-`POST setting=wssize_ramp` принимает `value=0|1`, `mode=full|lite`,
-`scale=0..14`; проверяет Lua-профиль и файл модуля при включении, сохраняет
+`POST setting=wssize_ramp` принимает `value=0|1`, `mode=full|lite|wssize_not`,
+`probe=data|any` и `scale=0..14`; probe применяется только для wssize_not,
+его значение сохраняется при возврате к Full/Lite. Запрос проверяет Lua-профиль и файл модуля при включении, сохраняет
 параметры и перезапускает zapret2, если процесс запущен.
 
 **TLS** (`GET /cgi-bin/settings.cgi`):

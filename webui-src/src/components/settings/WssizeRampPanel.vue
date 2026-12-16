@@ -16,20 +16,23 @@ const localCollectionLabel = computed(() => ({
 const enabled = ref(false)
 const mode = ref<WssizeRampSettings['mode']>('full')
 const scale = ref(1)
+const probe = ref<WssizeRampSettings['probe']>('data')
 watch(settings, (value) => {
   if (!value) return
   enabled.value = value.enabled
   mode.value = value.mode
   scale.value = value.scale
+  probe.value = value.probe ?? 'data'
 }, { immediate: true })
 
 const unchanged = computed(() => !!settings.value && enabled.value === settings.value.enabled
   && mode.value === settings.value.mode
-  && scale.value === settings.value.scale)
+  && scale.value === settings.value.scale
+  && probe.value === (settings.value.probe ?? 'data'))
 
 async function submit() {
   if (!Number.isInteger(scale.value) || scale.value < 0 || scale.value > 14) return
-  const value = { ...settings.value!, enabled: enabled.value, mode: mode.value, scale: scale.value }
+  const value = { ...settings.value!, enabled: enabled.value, mode: mode.value, scale: scale.value, probe: probe.value }
   try {
     await withBusy('wssize-ramp', async () => {
       announceRestart()
@@ -64,12 +67,21 @@ async function submit() {
         <select id="wssize-ramp-mode" v-model="mode" :disabled="busyActive">
           <option value="full">Full — пересчитывать окно на последующих ACK</option>
           <option value="lite">Lite — прекратить подмену после первых байтов ответа</option>
+          <option value="wssize_not">Zero Window Probe (Experimental)</option>
+        </select>
+      </label>
+      <label>
+        <span>Probe type</span>
+        <select id="wssize-ramp-probe" v-model="probe" :disabled="busyActive || mode !== 'wssize_not'">
+          <option value="data">Data — новые данные 1–7 байт</option>
+          <option value="any">Any — также пустой probe</option>
         </select>
       </label>
       <label>
         <span>Scale (0–14)</span>
-        <input id="wssize-ramp-scale" v-model.number="scale" type="number" min="0" max="14" step="1" :disabled="busyActive">
+        <input id="wssize-ramp-scale" v-model.number="scale" type="number" min="0" max="14" step="1" :disabled="busyActive || mode === 'wssize_not'">
       </label>
+      <p class="panel-desc">Экспериментальный режим восстановления скорости Googlevideo без уменьшения Window Scale. Может не работать с отдельными серверами, увеличивать время установления соединения или приводить к таймаутам. При проблемах вернитесь к Full или Lite.</p>
       <div class="card-actions">
         <button type="submit" class="primary" :class="{ 'is-busy': busyButton === 'wssize-ramp' }"
           :disabled="busyActive || unchanged || !Number.isInteger(scale) || scale < 0 || scale > 14">Сохранить</button>

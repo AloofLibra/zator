@@ -3126,43 +3126,52 @@ _wssize_ramp_submenu_draw() {
   else
     submenu_status_item "1" "Включить/выключить" "выключен" red
   fi
-  submenu_status_item "2" "Режим после расхождения соединения" "$mode" green
-  submenu_status_item "3" "Scale — насколько зажимать окно (0-14)" "$scale" green
+  if [ "$mode" = wssize_not ]; then
+    echo -e "${yellow}Zero Window Probe может задержать соединение или привести к таймауту.${plain}"
+    echo -e "${yellow}При проблемах вернитесь к Full или Lite.${plain}"
+  fi
+  submenu_status_item "2" "Режим Ramp" "$mode" green
+  [ "$mode" = wssize_not ] || submenu_status_item "3" "Scale — насколько зажимать окно (0-14)" "$scale" green
+  [ "$mode" != wssize_not ] || submenu_status_item "4" "Zero Window Probe: условие открытия" "$probe" green
   echo ""
   submenu_item "0" "Назад"
   echo ""
 }
 
 wssize_ramp_submenu() {
-  local cfg=/opt/zapret2/config enabled mode scale count ans
-  local new_enabled new_mode new_scale
+  local cfg=/opt/zapret2/config enabled mode probe scale count ans
+  local new_enabled new_mode new_probe new_scale
   [ -f "$cfg" ] || { echo -e "${red}Config не найден${plain}"; pause_enter; return 1; }
   while true; do
     enabled="$(config_get_var "$cfg" Z2R_WSSIZE_RAMP_ENABLE)" || enabled=""
     [ "$enabled" = 1 ] || enabled=0
     mode="$(config_get_var "$cfg" Z2R_WSSIZE_RAMP_MODE)" || mode=""
     [ -n "$mode" ] || mode=full
+    probe="$(config_get_var "$cfg" Z2R_WSSIZE_RAMP_PROBE)" || probe=data
+    [ "$probe" = any ] || probe=data
     scale="$(config_get_var "$cfg" Z2R_WSSIZE_RAMP_SCALE)" || scale=""
     [ -n "$scale" ] || scale=1
     count="$(googlevideo_ips_count 2>/dev/null || echo 0)"
     [[ ${Z2R_TUI_MODE:-0} == 1 ]] || clear -x
     ui_menu_read "Экспериментальный wssize_ramp (Googlevideo)" _wssize_ramp_submenu_draw "${ans:-}"
     ans=$MENU_ANSWER
-    new_enabled="$enabled"; new_mode="$mode"; new_scale="$scale"
+    new_enabled="$enabled"; new_mode="$mode"; new_probe="$probe"; new_scale="$scale"
     case "$ans" in
       "1") [ "$enabled" = 1 ] && new_enabled=0 || new_enabled=1 ;;
       "2") new_mode="$(_wssize_ramp_ask_mode "$mode")" || new_mode="" ;;
       "3") new_scale="$(_wssize_ramp_ask_scale "$scale")" || new_scale="" ;;
+      "4") [ "$mode" = wssize_not ] && new_probe="$(_wssize_ramp_ask_probe "$probe")" || new_probe="" ;;
       "0"|"") return ;;
       *) ui_invalid_input; continue ;;
     esac
     [ -n "$new_mode" ] || { new_mode="$mode"; continue; }
     [ -n "$new_scale" ] || { new_scale="$scale"; continue; }
+    [ -n "$new_probe" ] || { new_probe="$probe"; [ "$ans" != 4 ] || continue; }
     if [ "$new_enabled" = 1 ] && [ ! -s /opt/zator/lua/wssize-ramp.lua ]; then
       echo -e "${red}Нет /opt/zator/lua/wssize-ramp.lua; обновите zator через меню 5.${plain}"; pause_enter; continue
     fi
     if [ "$new_enabled" = 1 ]; then googlevideo_ips_update || true; fi
-    if backup_smart_set_wssize_ramp "$cfg" "$new_enabled" "$new_mode" "$new_scale"; then
+    if backup_smart_set_wssize_ramp "$cfg" "$new_enabled" "$new_mode" "$new_scale" "$new_probe"; then
       z2r_service_action restart || echo -e "${red}Не удалось перезапустить zapret2 — смотрите /tmp/nfqws2_1.err (п.666).${plain}"
       echo -e "${green}Настройки wssize_ramp применены.${plain}"
     else
@@ -3180,6 +3189,7 @@ __wssize_ramp_ask_mode_draw() {
   echo ""
   submenu_item "1" "Full — после расхождения окно TCP возвращается к норме"
   submenu_item "2" "Lite — после расхождения поток вообще не трогается"
+  submenu_item "3" "Zero Window Probe (Experimental)"
   submenu_item "0" "Отмена"
   echo ""
   echo -e "${yellow}Full: скорость полностью восстанавливается — зажим действует только${plain}"
@@ -3198,9 +3208,24 @@ _wssize_ramp_ask_mode() {
     case "$choice" in
       "1") echo full; return 0 ;;
       "2") echo lite; return 0 ;;
+      "3") echo wssize_not; return 0 ;;
       "0"|"") return 0 ;;
       *) ui_invalid_input ;;
     esac
+  done
+}
+
+_wssize_ramp_ask_probe() {
+  local cur="$1" choice
+  while true; do
+    clear -x >&2
+    echo -e "${cyan}--- Zero Window Probe: тип probe ---${plain}" >&2
+    submenu_status_item "" "Текущий тип" "$cur" green >&2
+    submenu_item "1" "Data — новые данные размером 1–7 байт" >&2
+    submenu_item "2" "Any — также пустой probe со старым SEQ" >&2
+    submenu_item "0" "Отмена" >&2
+    read -re -p "Ваш выбор: " choice || choice=""
+    case "$choice" in 1) echo data; return 0 ;; 2) echo any; return 0 ;; 0|"") return 0 ;; *) ui_invalid_input >&2 ;; esac
   done
 }
 

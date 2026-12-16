@@ -40,6 +40,7 @@ cat > "$ZAPRET2_ROOT/config.default" <<'EOF'
 FWTYPE=iptables
 Z2R_WSSIZE_RAMP_ENABLE=0
 Z2R_WSSIZE_RAMP_MODE=full
+Z2R_WSSIZE_RAMP_PROBE=data
 Z2R_WSSIZE_RAMP_WSIZE=1
 Z2R_WSSIZE_RAMP_SCALE=1
 Z2R_WSSIZE_RAMP_OPEN=1
@@ -49,14 +50,16 @@ EOF
 cat > "$ZAPRET2_ROOT/config" <<'EOF'
 FWTYPE=iptables
 Z2R_WSSIZE_RAMP_ENABLE=1
-Z2R_WSSIZE_RAMP_MODE=lite
+Z2R_WSSIZE_RAMP_MODE=wssize_not
+Z2R_WSSIZE_RAMP_PROBE=any
 Z2R_WSSIZE_RAMP_SCALE=8
 EOF
 config_apply_from_default preserve_wssize
 [ "$(config_get_var "$ZAPRET2_ROOT/config" Z2R_WSSIZE_RAMP_ENABLE)" = 1 ]
-[ "$(config_get_var "$ZAPRET2_ROOT/config" Z2R_WSSIZE_RAMP_MODE)" = lite ]
+[ "$(config_get_var "$ZAPRET2_ROOT/config" Z2R_WSSIZE_RAMP_MODE)" = wssize_not ]
+[ "$(config_get_var "$ZAPRET2_ROOT/config" Z2R_WSSIZE_RAMP_PROBE)" = any ]
 [ "$(config_get_var "$ZAPRET2_ROOT/config" Z2R_WSSIZE_RAMP_SCALE)" = 8 ]
-[ "$(config_get_var "$ZAPRET2_ROOT/config" Z2R_WSSIZE_RAMP_ARGS)" = ':mode=lite:wsize=1:scale=8:open=1' ]
+[ "$(config_get_var "$ZAPRET2_ROOT/config" Z2R_WSSIZE_RAMP_ARGS)" = ':mode=wssize_not:wsize=1:scale=8:open=1:probe=any' ]
 [ -z "$(config_get_var "$ZAPRET2_ROOT/config" Z2R_WSSIZE_RAMP_SKIP)" ]
 
 # Explicit reset without preserve flag still applies the disabled default.

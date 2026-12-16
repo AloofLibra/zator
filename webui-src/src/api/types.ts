@@ -199,7 +199,8 @@ export interface UdpGamesSettings {
 
 export interface WssizeRampSettings {
   enabled: boolean
-  mode: 'full' | 'lite'
+  mode: 'full' | 'lite' | 'wssize_not'
+  probe?: 'data' | 'any'
   scale: number
   googlevideo_ips: number
   googlevideo_local_collection: 'enabled' | 'disabled' | 'unsupported'
