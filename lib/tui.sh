@@ -27,6 +27,28 @@ tui_unlock() {
   TUI_SESSION_LOCK=''
 }
 
+tui_ensure_stty() {
+  command -v stty >/dev/null 2>&1 && return 0
+  printf '%s\n' 'TUI: stty не найден. Пытаюсь установить пакет.' >&2
+  if command -v apk >/dev/null 2>&1; then
+    apk -U add coreutils-stty >&2 || return 1
+  elif command -v opkg >/dev/null 2>&1; then
+    opkg install coreutils-stty >/dev/null 2>&1 || {
+      opkg update >&2 && opkg install coreutils-stty >&2
+    } || return 1
+  elif command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get update >&2 || return 1
+    DEBIAN_FRONTEND=noninteractive apt-get install -y coreutils >&2 || return 1
+  else
+    printf '%s\n' 'TUI: не найден пакетный менеджер apk/opkg/apt-get; установите stty вручную.' >&2
+    return 1
+  fi
+  command -v stty >/dev/null 2>&1 || {
+    printf '%s\n' 'TUI: после установки команда stty не найдена в PATH.' >&2
+    return 1
+  }
+}
+
 tui_can_start() {
   [[ -t 0 && -t 1 && -n ${TERM:-} && $TERM != dumb ]] &&
     command -v stty >/dev/null 2>&1

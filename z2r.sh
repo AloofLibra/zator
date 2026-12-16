@@ -434,6 +434,10 @@ if [ "$Z2R_TUI_MODE" = 1 ]; then
     exit 1
   fi
   source "$LIB_DIR/tui.sh"
+  if ! tui_ensure_stty; then
+    printf '%s\n' 'TUI: не удалось установить stty. Классический интерфейс: z2r.' >&2
+    exit 1
+  fi
   if ! tui_can_start; then
     printf '%s\n' 'TUI: не удалось настроить терминал. Классический интерфейс: z2r.' >&2
     exit 1
