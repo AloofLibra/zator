@@ -1,8 +1,16 @@
 #!/bin/bash
 # This repository, including its original source code and implementation, is licensed under GNU GPL v3.0; see LICENSE for the full terms. Redistribution, modification, and reuse must comply with that license and preserve applicable copyright and license notices. Unauthorized copying, including verbatim code copying or presenting this repository implementation or operating logic as your own, may be reported to the relevant hosting platforms.
 
+googlevideo_config_path() {
+  local value=
+  if type config_get_var >/dev/null 2>&1; then
+    value=$(config_get_var "${Z2R_GV_CONFIG:-${ZAPRET2_ROOT:-/opt/zapret2}/config}" "$1" 2>/dev/null || true)
+  fi
+  printf '%s\n' "${value:-$2}"
+}
+
 GOOGLEVIDEO_IPS_URL="${Z2R_GOOGLEVIDEO_IPS_URL:-https://alooflibra.fun/z4r/googlevideo-ips.txt}"
-GOOGLEVIDEO_IPS_FILE="${Z2R_GOOGLEVIDEO_IPS_FILE:-${ZATOR_ROOT:-/opt/zator}/lists/googlevideo-ipv4.txt}"
+GOOGLEVIDEO_IPS_FILE="${Z2R_GOOGLEVIDEO_IPS_FILE:-${Z2R_WSSIZE_RAMP_IPSET:-$(googlevideo_config_path Z2R_WSSIZE_RAMP_IPSET "${ZATOR_ROOT:-/opt/zator}/lists/googlevideo-ipv4.txt")}}"
 GOOGLEVIDEO_IPS_CACHE_TTL="${Z2R_GOOGLEVIDEO_IPS_CACHE_TTL-21600}"
 GOOGLEVIDEO_INGEST_URL="${Z2R_GOOGLEVIDEO_INGEST_URL:-https://alooflibra.fun/z4r/googlevideo-observations}"
 GOOGLEVIDEO_LOCAL_FILE="${GOOGLEVIDEO_LOCAL_FILE:-${Z2R_GOOGLEVIDEO_LOCAL_FILE:-${Z2R_GV_TMPDIR:-/tmp/z2r-googlevideo}/local.tsv}}"
@@ -10,6 +18,8 @@ GOOGLEVIDEO_PENDING_FILE="${GOOGLEVIDEO_PENDING_FILE:-${Z2R_GOOGLEVIDEO_PENDING_
 GOOGLEVIDEO_REPORTED_FILE="${GOOGLEVIDEO_REPORTED_FILE:-${Z2R_GV_REPORTED_FILE:-${Z2R_GV_TMPDIR:-/tmp/z2r-googlevideo}/reported.tsv}}"
 GOOGLEVIDEO_LOG_FILE="${GOOGLEVIDEO_LOG_FILE:-${Z2R_GV_LOG_FILE:-${Z2R_GV_TMPDIR:-/tmp/z2r-googlevideo}/collector.log}}"
 GOOGLEVIDEO_UPLOAD_INTERVAL="${Z2R_GOOGLEVIDEO_UPLOAD_INTERVAL:-10800}"
+GOOGLEVIDEO_RUNTIME_IPSET="${Z2R_WSSIZE_RAMP_RUNTIME_IPSET:-${Z2R_GV_RUNTIME_IPSET:-$(googlevideo_config_path Z2R_WSSIZE_RAMP_RUNTIME_IPSET "${Z2R_GV_TMPDIR:-/tmp/z2r-googlevideo}/active-ipv4.txt")}}"
+GOOGLEVIDEO_SYNC_LOCK="${Z2R_GV_SYNC_LOCK:-${GOOGLEVIDEO_RUNTIME_IPSET}.lock}"
 
 googlevideo_log() {
   local line
@@ -20,6 +30,31 @@ googlevideo_log() {
     tail -n 800 "$GOOGLEVIDEO_LOG_FILE" > "${GOOGLEVIDEO_LOG_FILE}.tmp.$$" && mv -f "${GOOGLEVIDEO_LOG_FILE}.tmp.$$" "$GOOGLEVIDEO_LOG_FILE"
   fi
 }
+
+googlevideo_sync_lock_acquire() {
+  local attempt=0
+  mkdir -p "${GOOGLEVIDEO_SYNC_LOCK%/*}" || return 1
+  while ! mkdir "$GOOGLEVIDEO_SYNC_LOCK" 2>/dev/null; do
+    # Do not reap by PID: competing reapers could steal a new owner's lock.
+    attempt=$((attempt + 1))
+    [ "$attempt" -lt 30 ] || { googlevideo_log "runtime_publish_lock_timeout path=$GOOGLEVIDEO_SYNC_LOCK"; return 1; }
+    sleep 1
+  done
+  printf '%s\n' "${BASHPID:-$$}" > "$GOOGLEVIDEO_SYNC_LOCK/pid" || { rmdir "$GOOGLEVIDEO_SYNC_LOCK"; return 1; }
+}
+
+googlevideo_sync_lock_release() {
+  rm -f "$GOOGLEVIDEO_SYNC_LOCK/pid"
+  rmdir "$GOOGLEVIDEO_SYNC_LOCK" 2>/dev/null || :
+}
+
+googlevideo_with_sync_lock() (
+  googlevideo_sync_lock_acquire || return 1
+  trap 'googlevideo_sync_lock_release' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM HUP
+  "$@"
+)
 
 # Byte 6 of the ELF header: 1 = little-endian data, 2 = big-endian.
 # With an explicit file argument the answer is about THAT file only —
@@ -121,13 +156,19 @@ googlevideo_sniffer_binary_matches_arch() {
 googlevideo_sniffer_ensure_installed() {
   local arch
   arch="$(googlevideo_sniffer_arch)" || return 1
-  googlevideo_sniffer_binary_matches_arch "$arch" && return 0
-  googlevideo_log "sniffer_arch_mismatch expected=$arch; downloading matching binary"
+  if googlevideo_sniffer_binary_matches_arch "$arch" && googlevideo_sniffer_runtime_capable; then return 0; fi
+  googlevideo_log "sniffer_upgrade_required expected=$arch runtime=wssize-runtime-v1"
   googlevideo_sniffer_install || return 1
-  googlevideo_sniffer_binary_matches_arch "$arch" || {
+  googlevideo_sniffer_binary_matches_arch "$arch" && googlevideo_sniffer_runtime_capable || {
     googlevideo_log "sniffer_arch_mismatch_after_install expected=$arch"
     return 1
   }
+}
+
+googlevideo_sniffer_runtime_capable() {
+  # Old binaries treat unknown CLI options as capture mode. Inspect the protocol
+  # marker without executing an unknown option on a privileged installed binary.
+  LC_ALL=C grep -Fq 'wssize-runtime-v1' "${1:-${ZATOR_ROOT:-/opt/zator}/tools/bin/googlevideo-dns-sniffer}"
 }
 
 googlevideo_sniffer_arch() {
@@ -252,10 +293,10 @@ googlevideo_sniffer_install() {
       size="$(wc -c < "$tmp" | tr -d ' ')"
       case "$size" in ''|*[!0-9]*) reason="нечитаемый размер артефакта с $release"; continue ;; esac
       if [ "$size" -le 143360 ] && [ -s "$tmp" ]; then
-        if chmod 755 "$tmp" && googlevideo_sniffer_binary_matches_arch "$arch" "$tmp"; then
+        if chmod 755 "$tmp" && googlevideo_sniffer_binary_matches_arch "$arch" "$tmp" && googlevideo_sniffer_runtime_capable "$tmp"; then
           mv -f "$tmp" "${ZATOR_ROOT:-/opt/zator}/tools/bin/googlevideo-dns-sniffer" && reason="" && break
         fi
-        reason="артефакт с $release не подходит архитектуре $arch"
+        reason="артефакт с $release не подходит архитектуре $arch или не поддерживает IP-фильтрацию Ramp"
         googlevideo_log "sniffer_download_invalid arch=$arch release=$release"
       else
         reason="артефакт с $release отброшен: ${size:-?} байт при лимите 143360"
@@ -281,7 +322,7 @@ googlevideo_hostname_valid() {
 
 # Event payload is passed as discrete fields by the UBus listener. Local
 # observations live on tmpfs and never get merged into the central feed file.
-googlevideo_observe_local() {
+_googlevideo_observe_local_locked() {
   local host="${1,,}" ip="$2" ttl="$3" now expires tmp central=0 set_rc=0
   host="${host%.}"
   googlevideo_hostname_valid "$host" || { googlevideo_log "observation rejected reason=hostname host=$host ip=$ip"; return 1; }
@@ -306,6 +347,10 @@ googlevideo_observe_local() {
   googlevideo_kernel_set_add "$ip" "$ttl" "$central" || {
     set_rc=1
     googlevideo_log "set_add_failed host=$host ip=$ip fwtype=$(googlevideo_kernel_fwtype)"
+  }
+  [ "$set_rc" = 1 ] || _googlevideo_native_file_add_locked "$ip" || {
+    set_rc=1
+    googlevideo_log "native_file_add_failed host=$host ip=$ip"
   }
   # Queue hostname/IP history even when the IP already appears in the central feed.
   if [ -s "$GOOGLEVIDEO_REPORTED_FILE" ] && awk -F '\t' -v h="$host" -v ip="$ip" -v cutoff="$((now - 2592000))" '$1==h && $2==ip && $3>=cutoff {found=1; exit} END {exit !found}' "$GOOGLEVIDEO_REPORTED_FILE"; then
@@ -334,6 +379,10 @@ googlevideo_observe_local() {
   return "$set_rc"
 }
 
+googlevideo_observe_local() {
+  googlevideo_with_sync_lock _googlevideo_observe_local_locked "$@"
+}
+
 googlevideo_ips_validate() {
   local file="$1" line count=0 oldifs octet
   [ -s "$file" ] && [ "$(wc -c < "$file")" -le 262144 ] || return 1
@@ -352,6 +401,18 @@ googlevideo_ips_validate() {
     [ "$count" -le 8192 ] || return 1
   done < <(tail -n +2 "$file")
   [ "$count" -gt 0 ]
+}
+
+googlevideo_runtime_validate() {
+  local file="$1" line count=0
+  [ -s "$file" ] && [ "$(wc -c < "$file")" -le 262144 ] || return 1
+  IFS= read -r line < "$file" || return 1
+  case "$line" in '# googlevideo IPv4; generated=runtime'*) ;; *) return 1 ;; esac
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    googlevideo_ipv4_public "$line" || return 1
+    count=$((count + 1)); [ "$count" -le 8192 ] || return 1
+  done < <(tail -n +2 "$file")
 }
 
 googlevideo_ipv4_public() {
@@ -382,6 +443,87 @@ googlevideo_ipv4_public() {
 googlevideo_ips_count() {
   [ -s "$GOOGLEVIDEO_IPS_FILE" ] || { printf '0\n'; return; }
   awk '!/^#/ && NF==1 {n++} END {print n+0}' "$GOOGLEVIDEO_IPS_FILE"
+}
+
+# The native nfqws2 file is the additive runtime generation. Kernel members are
+# installed first; only then is this file atomically published.
+_googlevideo_native_file_add_locked() {
+  local ip="$1"
+  googlevideo_ipv4_public "$ip" || return 1
+  _googlevideo_runtime_publish_locked "$GOOGLEVIDEO_IPS_FILE" "$ip"
+}
+
+googlevideo_native_file_add() {
+  googlevideo_with_sync_lock _googlevideo_native_file_add_locked "$1"
+}
+
+googlevideo_runtime_sync_kernel() {
+  googlevideo_with_sync_lock _googlevideo_runtime_publish_locked "$GOOGLEVIDEO_IPS_FILE"
+}
+
+googlevideo_ips_build_generation() {
+  local source="$1" output="$2" extra="${3:-}" now fwtype table
+  now=$(date +%s)
+  mkdir -p "${output%/*}" || return 1
+  [ ! -e "$source" ] || googlevideo_ips_validate "$source" || return 1
+  [ ! -e "$GOOGLEVIDEO_RUNTIME_IPSET" ] || googlevideo_runtime_validate "$GOOGLEVIDEO_RUNTIME_IPSET" || return 1
+  {
+    printf '# googlevideo IPv4; generated=runtime\n'
+    awk '!/^#/ && NF==1 {print $1}' "$source" 2>/dev/null || :
+    awk '!/^#/ && NF==1 {print $1}' "$GOOGLEVIDEO_RUNTIME_IPSET" 2>/dev/null || :
+    awk -F '\t' -v now="$now" '$3 ~ /^[0-9]+$/ && $3>now {print $2}' "$GOOGLEVIDEO_LOCAL_FILE" 2>/dev/null || :
+    [ -z "$extra" ] || printf '%s\n' "$extra"
+    # dnsmasq owns this TTL-based source set, never the active late-queue set.
+    fwtype=$(googlevideo_kernel_fwtype)
+    if [ "$fwtype" = iptables ]; then
+      ipset save z2r_googlevideo4 2>/dev/null | awk '$1=="add" && $2=="z2r_googlevideo4" {print $3}' || :
+    elif [ "$fwtype" = nftables ]; then
+      table=$(googlevideo_nft_table_name)
+      nft list set inet "$table" z2r_googlevideo4 2>/dev/null | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' || :
+    fi
+  } | awk 'NF && !seen[$0]++' > "$output" || return 1
+  googlevideo_runtime_validate "$output"
+}
+
+_googlevideo_runtime_publish_locked() {
+  local tmp="${GOOGLEVIDEO_RUNTIME_IPSET}.generation.${BASHPID:-$$}"
+  [ -f "${GOOGLEVIDEO_RUNTIME_IPSET}.ready" ] || return 1
+  if ! googlevideo_ips_build_generation "$1" "$tmp" "${2:-}" || ! googlevideo_active_set_sync "$tmp"; then
+    rm -f "$tmp"; return 1
+  fi
+  # Avoid reloading an unchanged native filter on every collector tick.
+  if cmp -s "$tmp" "$GOOGLEVIDEO_RUNTIME_IPSET"; then rm -f "$tmp"; return 0; fi
+  chmod 644 "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$GOOGLEVIDEO_RUNTIME_IPSET" || { rm -f "$tmp"; return 1; }
+}
+
+googlevideo_active_set_sync() {
+  local source="$1" fwtype table tmp missing attempt
+  fwtype=$(googlevideo_kernel_fwtype)
+  case "$fwtype" in
+    iptables)
+      ipset create z2r_wssize4 hash:ip family inet maxelem 8192 -exist || return 1
+      awk '!/^#/ && NF==1 {print "add z2r_wssize4 " $1 " -exist"}' "$source" | ipset restore -exist
+      ;;
+    nftables)
+      table=$(googlevideo_nft_table_name)
+      case "$table" in ''|*[!a-zA-Z0-9_]*) return 1 ;; esac
+      nft list set inet "$table" z2r_wssize4 >/dev/null 2>&1 ||
+        nft add set inet "$table" z2r_wssize4 '{ type ipv4_addr; size 8192; }' || return 1
+      tmp="${GOOGLEVIDEO_RUNTIME_IPSET}.nft.${BASHPID:-$$}"
+      for attempt in 1 2; do
+        missing=$( { nft list set inet "$table" z2r_wssize4 2>/dev/null | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' || :
+          printf '#Z2R_IP_END\n'
+          awk '!/^#/ && NF==1 {print $1}' "$source"
+        } | awk '$0=="#Z2R_IP_END" {phase=1; next} !phase {seen[$0]=1; next} !seen[$0] {print}') || return 1
+        [ -n "$missing" ] || return 0
+        printf '%s\n' "$missing" | awk -v t="$table" 'BEGIN {printf "add element inet %s z2r_wssize4 { ",t} {if(n++)printf ", "; printf "%s",$0} END {print " }"}' > "$tmp" || return 1
+        if nft -f "$tmp"; then rm -f "$tmp"; return 0; fi
+      done
+      rm -f "$tmp"; return 1
+      ;;
+    *) return 1 ;;
+  esac
 }
 
 googlevideo_nft_table_name() {
@@ -642,39 +784,58 @@ googlevideo_queue_local_observations() {
   done < "$GOOGLEVIDEO_LOCAL_FILE"
 }
 
-googlevideo_ips_update() {
-  local stamp now tmp request
+_googlevideo_ips_update_locked() {
+  local stamp now tmp generation request rc=1
+  mkdir -p "${GOOGLEVIDEO_IPS_FILE%/*}" || return 1
   if [ -s "$GOOGLEVIDEO_IPS_FILE" ]; then
     stamp="$(stat -c %Y "$GOOGLEVIDEO_IPS_FILE" 2>/dev/null || stat -f %m "$GOOGLEVIDEO_IPS_FILE" 2>/dev/null || echo 0)"
     now="$(date +%s)"
     case "$stamp:$now" in *[!0-9:]*) stamp=0 ;; esac
-    if [ "${1:-}" != force ] && [ $((now - stamp)) -lt "$GOOGLEVIDEO_IPS_CACHE_TTL" ]; then googlevideo_kernel_set_sync || true; return 0; fi
+    if [ "${1:-}" != force ] && [ $((now - stamp)) -lt "$GOOGLEVIDEO_IPS_CACHE_TTL" ]; then
+      [ -f "${GOOGLEVIDEO_RUNTIME_IPSET}.ready" ] || return 0
+      _googlevideo_runtime_publish_locked "$GOOGLEVIDEO_IPS_FILE"
+      return $?
+    fi
   fi
-  mkdir -p "${GOOGLEVIDEO_IPS_FILE%/*}" || return 1
-  tmp="${GOOGLEVIDEO_IPS_FILE}.tmp.$$"
+  tmp="${GOOGLEVIDEO_IPS_FILE}.download.$$"
+  generation="${GOOGLEVIDEO_RUNTIME_IPSET}.generation.$$"
   request="${GOOGLEVIDEO_IPS_FILE}.request"
+  mkdir -p "${GOOGLEVIDEO_RUNTIME_IPSET%/*}" || return 1
+  if [ ! -f "${GOOGLEVIDEO_RUNTIME_IPSET}.ready" ]; then
+    # Updating the feed while Ramp is disabled must not activate its profile.
+    if curl -4 -fsS --connect-timeout 3 --max-time 10 --max-filesize 262144 "$GOOGLEVIDEO_IPS_URL" -o "$tmp" 2>/dev/null && googlevideo_ips_validate "$tmp"; then
+      chmod 644 "$tmp" || { rm -f "$tmp"; return 1; }
+      mv -f "$tmp" "$GOOGLEVIDEO_IPS_FILE"
+      return $?
+    fi
+    rm -f "$tmp"; return 1
+  fi
   if curl -4 -fsS --connect-timeout 3 --max-time 10 --max-filesize 262144 \
-      "$GOOGLEVIDEO_IPS_URL" -o "$tmp" 2>/dev/null && googlevideo_ips_validate "$tmp"; then
-    chmod 644 "$tmp" 2>/dev/null || true
+      "$GOOGLEVIDEO_IPS_URL" -o "$tmp" 2>/dev/null && googlevideo_ips_validate "$tmp" && googlevideo_ips_build_generation "$tmp" "$generation" && googlevideo_active_set_sync "$generation"; then
+    chmod 644 "$generation" 2>/dev/null || true
+    mv -f "$generation" "$GOOGLEVIDEO_RUNTIME_IPSET" || { rm -f "$tmp" "$generation"; return 1; }
     mv -f "$tmp" "$GOOGLEVIDEO_IPS_FILE" || { rm -f "$tmp"; return 1; }
+    rm -f "$tmp"
     printf '%s\nok\n' "$(date +%s)" > "$request.tmp.$$"
     mv -f "$request.tmp.$$" "$request"
-    googlevideo_kernel_set_sync || true
-    return 0
+    rc=0
   fi
-  rm -f "$tmp"
-  printf '%s\nfailed\n' "$(date +%s)" > "$request.tmp.$$"
-  mv -f "$request.tmp.$$" "$request"
-  return 1
+  rm -f "$tmp" "$generation"
+  [ "$rc" = 0 ] || { printf '%s\nfailed\n' "$(date +%s)" > "$request.tmp.$$"; mv -f "$request.tmp.$$" "$request"; }
+  return "$rc"
+}
+
+googlevideo_ips_update() {
+  googlevideo_with_sync_lock _googlevideo_ips_update_locked "$@"
 }
 
 googlevideo_kernel_set_sync() {
-  local fwtype table tmp attempt missing
+  local source="${1:-$GOOGLEVIDEO_IPS_FILE}" fwtype table tmp attempt missing
   fwtype="$(config_get_var "${ZAPRET2_ROOT:-/opt/zapret2}/config" FWTYPE 2>/dev/null || true)"
   if [ "$fwtype" = iptables ] && command -v ipset >/dev/null 2>&1; then
     ipset create z2r_googlevideo4 hash:ip family inet timeout 604800 -exist || return 1
-    [ -s "$GOOGLEVIDEO_IPS_FILE" ] || return 0
-    awk '!/^#/ && NF==1 {print "add z2r_googlevideo4 " $1 " -exist"}' "$GOOGLEVIDEO_IPS_FILE" | ipset restore -exist
+    [ -s "$source" ] || return 0
+    awk '!/^#/ && NF==1 {print "add z2r_googlevideo4 " $1 " -exist"}' "$source" | ipset restore -exist
     return $?
   fi
   if [ "$fwtype" = nftables ] && command -v nft >/dev/null 2>&1; then
@@ -682,12 +843,12 @@ googlevideo_kernel_set_sync() {
     if ! nft list set inet "$table" z2r_googlevideo4 >/dev/null 2>&1; then
       nft add set inet "$table" z2r_googlevideo4 '{ type ipv4_addr; flags timeout; timeout 7d; size 8192; }' || return 1
     fi
-    [ -s "$GOOGLEVIDEO_IPS_FILE" ] || return 0
+    [ -s "$source" ] || return 0
     tmp="${TMPDIR:-/tmp}/z2r-googlevideo-nft.$$"
     for attempt in 1 2; do
       missing="$( { nft list set inet "$table" z2r_googlevideo4 2>/dev/null | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' || :
         printf '%s\n' '#Z2R_IP_END'
-        awk '!/^#/ && NF==1 {print $1}' "$GOOGLEVIDEO_IPS_FILE"
+        awk '!/^#/ && NF==1 {print $1}' "$source"
       } | awk '$0 == "#Z2R_IP_END" { phase=1; next } !phase { present[$0]=1; next } NF && !present[$1] { print $1 }' | sort -u)" || { rm -f "$tmp"; return 1; }
       [ -n "$missing" ] || { rm -f "$tmp"; return 0; }
       awk -v table="$table" 'BEGIN {printf "add element inet %s z2r_googlevideo4 { ", table; sep=""} NF {printf "%s%s", sep, $1; sep=", "} END {if (sep!="") print " }"}' <<EOF > "$tmp"

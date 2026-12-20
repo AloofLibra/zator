@@ -218,6 +218,7 @@ static void collector_paths(void) {
     copy_env(log_file,sizeof(log_file),"Z2R_GV_LOG_FILE",p);
     if(path_join(p,sizeof(p),gv_root,"lists/googlevideo-ipv4.txt"))p[0]=0;
     copy_env(central_file,sizeof(central_file),"Z2R_GOOGLEVIDEO_IPS_FILE",p);
+
     copy_env(config_file,sizeof(config_file),"Z2R_GV_CONFIG","/opt/zapret2/config");
     copy_env(pid_file,sizeof(pid_file),"Z2R_GV_PIDFILE","/var/run/z2r-googlevideo-dns.pid");
     if(path_join(p,sizeof(p),gv_root,"tools/googlevideo-dns-listener.sh"))p[0]=0;
@@ -260,6 +261,7 @@ static int collector_enabled(void) {
 static void load_fw_config(void) {
     char v[80];
     if(config_value("FWTYPE",v,sizeof(v)))copy_text(fwtype,sizeof(fwtype),v);
+
     if(config_value("ZAPRET_NFT_TABLE",v,sizeof(v))&&*v) {
         int ok=1; for(const char *p=v;*p;p++)if(!isalnum((unsigned char)*p)&&*p!='_')ok=0;
         if(ok)copy_text(nft_table,sizeof(nft_table),v);
@@ -414,7 +416,10 @@ static void observe_dns(const char *raw_host,const char *ip,uint32_t ttl) {
     if(pending_append(host,ip,now))log_msg("queue_failed host=%s ip=%s",host,ip);
     uint32_t set_ttl=ttl<3600?3600:ttl;
     if(central_has_ip(ip))set_ttl=604800;
-    if(!set_recently_added(ip,set_ttl))log_msg("set_add_failed fwtype=%s host=%s ip=%s",fwtype,host,ip);
+    if(set_recently_added(ip,set_ttl)) {
+        char *args[]={upload_helper,"publish-ip",(char *)ip,NULL};
+        if(run_argv(args))log_msg("native_file_add_failed host=%s ip=%s",host,ip);
+    } else log_msg("set_add_failed fwtype=%s host=%s ip=%s",fwtype,host,ip);
     log_msg("observation host=%s ip=%s ttl=%u result=stored",host,ip,ttl);
 }
 static int json_string(const char *json,const char *key,char *out,size_t cap) {
@@ -492,6 +497,15 @@ static void write_upload_attempt(uint64_t now) {
 }
 static pid_t upload_child=-1;
 static pid_t feed_child=-1;
+static pid_t sync_child=-1;
+static void maybe_sync_runtime(void) {
+    if(sync_child>0) { int st; pid_t r=waitpid(sync_child,&st,WNOHANG); if(r==sync_child||r<0)sync_child=-1; }
+    static uint64_t next_check;
+    uint64_t now=wall_seconds(); if(now<next_check||sync_child>0)return; next_check=now+60;
+    pid_t p=fork(); if(p<0)return;
+    if(!p){execl("/bin/sh","sh",upload_helper,"sync-kernel",(char *)NULL);_exit(127);}
+    sync_child=p;
+}
 static void maybe_upload(void) {
     if(upload_child>0) { int st; pid_t r=waitpid(upload_child,&st,WNOHANG); if(r==upload_child||r<0)upload_child=-1; }
     static uint64_t next_check;
@@ -599,7 +613,7 @@ static int run_ubus_collector(void) {
             if(child>0){kill(child,SIGTERM);while(waitpid(child,NULL,0)<0&&errno==EINTR){}child=-1;}
             sleep(1);
         }
-        maybe_upload(); maybe_refresh_feed();
+        maybe_sync_runtime(); maybe_upload(); maybe_refresh_feed();
     }
     if(fd>=0)close(fd);
     if(child>0){kill(child,SIGTERM);waitpid(child,NULL,0);}
@@ -612,14 +626,17 @@ static int run_packet_collector(void) {
     while(running&&collector_enabled()) {
         int rc=poll(&p,1,1000); if(rc<0){if(errno==EINTR)continue;break;}
         if(rc>0&&(p.revents&POLLIN)){ssize_t n=recv(fd,b,sizeof(b),0);if(n>0)dns_packet(b,(size_t)n);}
-        maybe_upload(); maybe_refresh_feed();
+        maybe_sync_runtime(); maybe_upload(); maybe_refresh_feed();
     }
     close(fd); return 0;
 }
 static int run_collector(void) {
+    char v[MAX_PATH_LEN];
     collector_paths(); if(mkdir_parent(local_file)||mkdir_parent(pending_file))return 1;
     if(!collector_enabled())return 0;
     load_fw_config();
+    if(config_value("Z2R_WSSIZE_RAMP_IPSET",v,sizeof(v))&&*v && !getenv("Z2R_GOOGLEVIDEO_IPS_FILE"))copy_text(central_file,sizeof(central_file),v);
+
     struct sigaction sa; memset(&sa,0,sizeof(sa)); sa.sa_handler=stop; sigemptyset(&sa.sa_mask);
     sigaction(SIGTERM,&sa,NULL);sigaction(SIGINT,&sa,NULL);sigaction(SIGHUP,&sa,NULL);
     int lock=acquire_pid();
@@ -629,6 +646,7 @@ static int run_collector(void) {
     int rc=ubus_available()?run_ubus_collector():run_packet_collector();
     if(upload_child>0){int st; if(waitpid(upload_child,&st,WNOHANG)==0){sleep(1);if(waitpid(upload_child,&st,WNOHANG)==0){kill(upload_child,SIGTERM);waitpid(upload_child,&st,0);}}}
     if(feed_child>0){int st;if(waitpid(feed_child,&st,WNOHANG)==0){sleep(1);if(waitpid(feed_child,&st,WNOHANG)==0){kill(feed_child,SIGTERM);waitpid(feed_child,&st,0);}}}
+    if(sync_child>0){kill(sync_child,SIGTERM);waitpid(sync_child,NULL,0);}
     remove_pid(); log_msg("collector_stopped"); return rc;
 }
 
@@ -659,6 +677,7 @@ static int attach_filter(int fd) {
 }
 
 int main(int argc,char **argv) {
+    if(argc==2&&!strcmp(argv[1],"--version")){puts("googlevideo-dns-sniffer wssize-runtime-v1");return 0;}
     if(argc==2&&!strcmp(argv[1],"--collector"))return run_collector();
     if(argc==2&&(!strcmp(argv[1],"--ingest-stream")||!strcmp(argv[1],"--ingest-ubus"))) {
         int ubus=!strcmp(argv[1],"--ingest-ubus"); collector_paths();load_fw_config();collector_mode=1;

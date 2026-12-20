@@ -68,3 +68,53 @@ answers (including CNAME chains in the answer section). IPv6 extension headers,
 IP fragments and TCP DNS messages split across segments are currently skipped.
 Encrypted DNS is not observable. Passive capture is asynchronous, so it does
 not guarantee that a newly seen address is in the set before the first SYN.
+
+## wssize_ramp IP filtering
+
+When `Z2R_WSSIZE_RAMP_ENABLE=1`, nfqws2 uses its native `--ipset` filter on
+the RAM-backed runtime file `/tmp/z2r-googlevideo/active-ipv4.txt` (or the
+configured `Z2R_WSSIZE_RAMP_RUNTIME_IPSET` path). The central source remains
+`/opt/zator/lists/googlevideo-ipv4.txt` (or `Z2R_WSSIZE_RAMP_IPSET`). The fixed
+`--ipset-ip=0.0.0.0` and matching
+`--ipset-exclude-ip=0.0.0.0` keep an empty include collection fail-closed;
+the file itself is still created before nfqws2 starts because nfqws2 requires
+the path to exist.
+
+`z2r_wssize4` is the selective late-queue set for both directions. Its members
+have no timeout. The existing `z2r_googlevideo4` stays a separate TTL-based DNS
+source, so dnsmasq and DNS expiry cannot retire an active Ramp address. No
+dedicated packet mark is used. Native zapret loop-prevention/post-NAT marks
+are unchanged.
+
+A single bounded lock serializes central refreshes and native publication.
+Candidates combine the central feed, the current generation, unexpired local
+observations and the DNS source set. Validation and the 8192-address limit are
+checked before kernel changes. Active-set synchronization precedes the atomic
+native file replacement. A kernel/publication failure never broadens the native
+profile. DNS observations do not rewrite the persistent central feed.
+
+The config creates only a header-only runtime file before nfqws2 startup. The
+firewall hook restores active members, installs queue/offload rules and sets
+`active-ipv4.txt.ready` before initial publication. A disabled feature does not
+reference a missing runtime file. Normal central-feed refresh remains available
+while Ramp is disabled without admitting any runtime addresses.
+
+Runtime members are additive until reboot; neither DNS TTL nor an ordinary
+service restart evicts them. This avoids dropping later ACK compensation from
+an established full-mode connection, at the cost of retaining stale IPs until
+reboot. At the limit, an oversized candidate is rejected, not truncated. The
+first 20/10 packets remain covered by the normal rules; `full` and `wssize_not`
+keep late rules, while `lite` does not. Isolated supersweep probes stay Ramp-free.
+
+The C collector publishes observed IPs through the shared helper and reconciles
+dnsmasq source-set additions once a minute without a new daemon or service restart.
+Passive collection still cannot guarantee admission before the first SYN; Lua
+does not start changing windows on a connection whose SYN it did not handle.
+Ship rebuilt collector assets together with Core: the installer checks the
+`wssize-runtime-v1` capability marker and will not silently reuse an old collector.
+
+Regression checks: `tests/googlevideo_wssize_runtime_smoke.sh`,
+`tests/googlevideo_sniffer_replay_smoke.sh` (requires a C compiler and Python 3),
+and `tests/wssize_ramp_{config,firewall,iptables}_smoke.sh`. The C test exercises
+the real observation callback and shell publisher with mocked kernel commands;
+it is not an AF_PACKET or live NFQUEUE integration test.

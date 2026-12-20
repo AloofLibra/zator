@@ -78,8 +78,8 @@ NFQWS2_TCP_PKT_OUT=20
 NFQWS2_TCP_PKT_IN=10
 # Experimental Googlevideo-list wssize_ramp settings; disabled by default.
 Z2R_WSSIZE_RAMP_ENABLE=0
-Z2R_WSSIZE_MARK=0x04000000
 Z2R_WSSIZE_RAMP_IPSET=/opt/zator/lists/googlevideo-ipv4.txt
+Z2R_WSSIZE_RAMP_RUNTIME_IPSET=/tmp/z2r-googlevideo/active-ipv4.txt
 Z2R_WSSIZE_RAMP_MODE=full
 Z2R_WSSIZE_RAMP_PROBE=data
 Z2R_WSSIZE_RAMP_WSIZE=1
@@ -87,10 +87,22 @@ Z2R_WSSIZE_RAMP_SCALE=1
 Z2R_WSSIZE_RAMP_OPEN=1
 Z2R_WSSIZE_RAMP_ARGS=
 Z2R_WSSIZE_RAMP_SKIP=--skip
+Z2R_WSSIZE_RAMP_FILE_ARG=
 if [ "$Z2R_WSSIZE_RAMP_ENABLE" = 1 ]; then
   Z2R_WSSIZE_RAMP_ARGS=":mode=$Z2R_WSSIZE_RAMP_MODE:wsize=$Z2R_WSSIZE_RAMP_WSIZE:scale=$Z2R_WSSIZE_RAMP_SCALE:open=$Z2R_WSSIZE_RAMP_OPEN"
   [ "$Z2R_WSSIZE_RAMP_MODE" != wssize_not ] || Z2R_WSSIZE_RAMP_ARGS="$Z2R_WSSIZE_RAMP_ARGS:probe=$Z2R_WSSIZE_RAMP_PROBE"
-  Z2R_WSSIZE_RAMP_SKIP=
+  # nfqws2 resolves --ipset paths before custom firewall hooks run. Create only
+  # an empty, deny-all generation here; the hook publishes IPs after queue setup.
+  if [ ! -e "$Z2R_WSSIZE_RAMP_RUNTIME_IPSET" ]; then
+    mkdir -p "${Z2R_WSSIZE_RAMP_RUNTIME_IPSET%/*}" &&
+      (umask 022; set -C; printf '# googlevideo IPv4; generated=runtime\n' > "$Z2R_WSSIZE_RAMP_RUNTIME_IPSET") 2>/dev/null || :
+  fi
+  if [ -r "$Z2R_WSSIZE_RAMP_RUNTIME_IPSET" ]; then
+    Z2R_WSSIZE_RAMP_FILE_ARG="--ipset=$Z2R_WSSIZE_RAMP_RUNTIME_IPSET"
+    Z2R_WSSIZE_RAMP_SKIP=
+  else
+    printf '%s\n' 'wssize_ramp: не удалось подготовить IP-список; профиль отключён' >&2
+  fi
 fi
 NFQWS2_UDP_PKT_OUT=5
 NFQWS2_UDP_PKT_IN=3
@@ -199,7 +211,7 @@ NFQWS2_OPT="
 
 #Z2R_AUTO_STANDARD_BEGIN
 # Googlevideo-list profile must precede hostlist profiles, which otherwise win first.
-${Z2R_WSSIZE_RAMP_SKIP} --filter-l3=ipv4 --filter-tcp=443 --filter-mark=${Z2R_WSSIZE_MARK}/${Z2R_WSSIZE_MARK}
+${Z2R_WSSIZE_RAMP_SKIP} --filter-l3=ipv4 --filter-tcp=443 ${Z2R_WSSIZE_RAMP_FILE_ARG} --ipset-ip=0.0.0.0 --ipset-exclude-ip=0.0.0.0
 --payload=tls_client_hello,http_req,http_reply,unknown,tls_server_hello
 --out-range=-s34228
 --out-range=a

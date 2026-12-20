@@ -9,7 +9,7 @@ awk '
     $0 == "--template=z2r_tcp_tls_common" { template=1; next }
     template && $0 == "--new" { template=0; awaiting_profile=1; next }
     awaiting_profile && $0 == "--new" { exit 1 }
-    awaiting_profile && /--filter-mark=\$\{Z2R_WSSIZE_MARK\}/ { found=1; exit }
+    awaiting_profile && /\$\{Z2R_WSSIZE_RAMP_FILE_ARG\}/ { found=1; exit }
     END { if (!found) exit 1 }
 ' "$CONFIG"
 awk '
@@ -17,7 +17,7 @@ awk '
     common && $0 == "--new" { common=0; next }
     common && /wssize_ramp/ { exit 1 }
     $0 == "#Z2R_AUTO_STANDARD_1_BEGIN" && ! exact_done { exit 1 }
-    /\$\{Z2R_WSSIZE_RAMP_SKIP\} --filter-l3=ipv4 --filter-tcp=443 --filter-mark=\$\{Z2R_WSSIZE_MARK\}\/\$\{Z2R_WSSIZE_MARK\}/ { exact=1; next }
+    /\$\{Z2R_WSSIZE_RAMP_SKIP\} --filter-l3=ipv4 --filter-tcp=443 \$\{Z2R_WSSIZE_RAMP_FILE_ARG\} --ipset-ip=0\.0\.0\.0 --ipset-exclude-ip=0\.0\.0\.0/ { exact=1; next }
     exact && $0 == "--out-range=a" { outall=1; next }
     exact && $0 == "--in-range=a" { inall=1; next }
     exact && $0 == "--payload=all,empty" { payloadall=1; next }

@@ -35,17 +35,7 @@ upload_once() {
 }
 
 refresh_feed_once() {
-  bash_bin=
-  for candidate in /opt/bin/bash /bin/bash /usr/bin/bash; do
-    if [ -x "$candidate" ]; then bash_bin=$candidate; break; fi
-  done
-  [ -n "$bash_bin" ] || bash_bin=$(command -v bash 2>/dev/null || true)
-  [ -n "$bash_bin" ] || exit 127
-  ZATOR_ROOT="$ROOT" "$bash_bin" -c '
-    . "$ZATOR_ROOT/z2r_lib/config.sh" || exit 1
-    . "$ZATOR_ROOT/z2r_lib/googlevideo_ips.sh" || exit 1
-    googlevideo_ips_update force
-  '
+  runtime_action refresh-feed
 }
 
 prepare_sniffer() {
@@ -61,6 +51,34 @@ prepare_sniffer() {
     googlevideo_sniffer_ensure_installed || exit 1
     googlevideo_sniffer_binary_matches_arch "$arch"
   '
+}
+
+runtime_action() {
+  bash_bin=
+  for candidate in /opt/bin/bash /bin/bash /usr/bin/bash; do
+    if [ -x "$candidate" ]; then bash_bin=$candidate; break; fi
+  done
+  [ -n "$bash_bin" ] || bash_bin=$(command -v bash 2>/dev/null || true)
+  [ -n "$bash_bin" ] || exit 127
+  export ZATOR_ROOT="$ROOT"
+  exec "$bash_bin" -c '
+    . "$ZATOR_ROOT/z2r_lib/config.sh" || exit 1
+    cfg=${Z2R_GV_CONFIG:-/opt/zapret2/config}
+    for key in Z2R_WSSIZE_RAMP_IPSET Z2R_WSSIZE_RAMP_RUNTIME_IPSET; do
+      case "$key" in
+        Z2R_WSSIZE_RAMP_IPSET) value=${Z2R_WSSIZE_RAMP_IPSET:-} ;;
+        *) value=${Z2R_WSSIZE_RAMP_RUNTIME_IPSET:-} ;;
+      esac
+      [ -n "$value" ] || value=$(config_get_var "$cfg" "$key" 2>/dev/null || true)
+      [ -z "$value" ] || export "$key=$value"
+    done
+    . "$ZATOR_ROOT/z2r_lib/googlevideo_ips.sh" || exit 1
+    case "$1" in
+      publish-ip) googlevideo_native_file_add "$2" ;;
+      sync-kernel) googlevideo_runtime_sync_kernel ;;
+      refresh-feed) googlevideo_ips_update force ;;
+    esac
+  ' sh "$@"
 }
 
 case ${1:-start} in
@@ -120,5 +138,6 @@ case ${1:-start} in
     case $pid in *[!0-9]*|'') exit 1 ;; esac
     kill -0 "$pid" 2>/dev/null
     ;;
-  *) echo "usage: $0 {start|run|stop|status|upload-once}" >&2; exit 2 ;;
+  publish-ip|sync-kernel) runtime_action "$@" ;;
+  *) echo "usage: $0 {start|run|status|stop|upload-once|publish-ip|sync-kernel}" >&2; exit 2 ;;
 esac
