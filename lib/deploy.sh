@@ -511,7 +511,7 @@ EOF
 # Общие завершающие шаги, когда дерево архива уже на месте:
 # сохранение манифеста, слияние version.env, шебанги webui, рестарт webui.
 deploy_post_apply() {
-  local tree="$1" tracking="$2" z2r_updated="$3" webui_updated="$4"
+  local tree="$1" tracking="$2" z2r_updated="$3" webui_updated="$4" core_updated="${5:-0}"
   local has_core=0 has_webui=0 name
   if [ -e "$tree/_root/z2r.sh" ] || [ -d "$tree/z2r_lib" ]; then has_core=1; fi
   if [ -e "$tree/webui/run-webui.sh" ]; then has_webui=1; fi
@@ -564,9 +564,31 @@ deploy_post_apply() {
       echo -e "${green}Web-панель перезапущена.${plain}"
     fi
   fi
-  if [ "$z2r_updated" = 1 ]; then
+  # Подсказка — только там, где меню не может перезапустить само себя (нет
+  # маркера: standalone-режим лаунчера, CGI, тесты). В меню z2r.sh вместо неё
+  # срабатывает z2r_relaunch.
+  if [ "$z2r_updated" = 1 ] && [ -z "${Z2R_DEPLOY_RESTART_MARK:-}" ]; then
     echo -e "${yellow}z2r.sh обновлён — перезапустите меню, чтобы изменения вступили в силу.${plain}"
   fi
+  # Маркер для меню (просьба владельца): работающее меню один раз загрузило
+  # z2r.sh и z2r_lib/*.sh и после деплоя продолжает работать со старыми
+  # функциями, а подсказку «перезапустите меню» пользователи не читали. Деплой
+  # знает, что заменил; z2r.sh (deploy_consume_restart_mark → z2r_relaunch)
+  # перезапускает само себя. Последний шаг: только полностью успешный деплой.
+  if [ "$core_updated" = 1 ] && [ -n "${Z2R_DEPLOY_RESTART_MARK:-}" ]; then
+    : > "$Z2R_DEPLOY_RESTART_MARK" 2>/dev/null || true
+  fi
+}
+
+# Маркер «деплой заменил z2r.sh или z2r_lib/*.sh» (ставит deploy_post_apply):
+# меню перезапускает само себя — z2r_relaunch в z2r.sh. Вызывается в начале
+# каждой итерации подменю обновления. Без z2r_relaunch (standalone-режим
+# лаунчера) маркер просто снимается.
+deploy_consume_restart_mark() {
+  [ -n "${Z2R_DEPLOY_RESTART_MARK:-}" ] && [ -e "$Z2R_DEPLOY_RESTART_MARK" ] || return 0
+  rm -f "$Z2R_DEPLOY_RESTART_MARK" 2>/dev/null || true
+  type z2r_relaunch >/dev/null 2>&1 || return 0
+  z2r_relaunch
 }
 
 # Не спрашивать в CGI/автообновлении; свежая установка предложит jq в get_repo.
@@ -608,7 +630,7 @@ deploy_platform_ensure() {
 deploy_apply_staging() {
   local staging="$1" tracking="$2"
   local manifest="$staging/$DEPLOY_MANIFEST_REL"
-  local path dest cls sha size exec z2r_updated=0 webui_updated=0 kept=0 installed=0 unchanged=0
+  local path dest cls sha size exec z2r_updated=0 webui_updated=0 core_updated=0 kept=0 installed=0 unchanged=0
   while IFS='|' read -r path dest cls sha size exec; do
     case "$path" in ''|'#'*) continue ;; esac
     case "$path" in /*|../*|*/../*|*/..)
@@ -641,6 +663,9 @@ deploy_apply_staging() {
       return 1
     fi
     [ "$dest" = "$Z2R_SCRIPT_DEST" ] && z2r_updated=1
+    # Заменён z2r.sh или файл библиотеки: работающее меню держит старую копию
+    # в памяти — маркер на самоперезапуск (см. deploy_post_apply).
+    case "$dest" in "$Z2R_SCRIPT_DEST"|"$ZATOR_ROOT"/z2r_lib/*) core_updated=1 ;; esac
     case "$dest" in "$ZATOR_ROOT"/webui/*) webui_updated=1 ;; esac
     installed=$((installed + 1))
   done < "$manifest"
@@ -652,7 +677,7 @@ deploy_apply_staging() {
       ln -sfn ../cgi-bin "$ZATOR_ROOT/webui/www/cgi-bin" 2>/dev/null || true
     fi
   fi
-  deploy_post_apply "$staging" "$tracking" "$z2r_updated" "$webui_updated" || return 1
+  deploy_post_apply "$staging" "$tracking" "$z2r_updated" "$webui_updated" "$core_updated" || return 1
   # config.default применяется только из core/full-архива: webui-only деплой
   # не должен трогать живой конфиг и эталон. Без проверки deploy_apply_config_default
   # срабатывает на устаревший payload от прошлого полного релиза (бэкап-промпт,
@@ -730,7 +755,7 @@ deploy_apply_newdir() {
     rm -rf "$ZATOR_ROOT/webui/www/cgi-bin"
     ln -sfn ../cgi-bin "$ZATOR_ROOT/webui/www/cgi-bin" 2>/dev/null || true
   fi
-  deploy_post_apply "$ZATOR_ROOT" "$tracking" "$z2r_updated" "$webui_updated"
+  deploy_post_apply "$ZATOR_ROOT" "$tracking" "$z2r_updated" "$webui_updated" "$has_core"
   if [ "$has_core" = 1 ]; then
     deploy_apply_config_default || return 1
     deploy_offer_media_jq
@@ -1463,6 +1488,8 @@ deploy_update_menu() {
   local answer ans tag variant ver tar_file file_num i found rel_num webui_answer pin_answer release_out
   answer=""
   while true; do
+    # После деплоя, заменившего z2r.sh или библиотеки, — самоперезапуск меню.
+    deploy_consume_restart_mark || true
     if [ "${Z2R_TUI_MODE:-0}" = 1 ]; then
       deploy_menu_header
       tui_select 'Обновление zator и zapret2' "$(_deploy_update_menu_draw)" '' "$answer" '' '' '' '0 6' || TUI_ANSWER=0
@@ -1703,6 +1730,8 @@ _deploy_transition_menu_draw() {
 deploy_transition_menu() {
   local answer
   while true; do
+    # После «перекачать релиз и применить» — самоперезапуск меню.
+    deploy_consume_restart_mark || true
     [ "${Z2R_TUI_MODE:-0}" = 1 ] || clear -x
     ui_menu_read "Обновление конфига, стратегий, lua и листов" _deploy_transition_menu_draw "${answer:-}" ""
     answer=$MENU_ANSWER

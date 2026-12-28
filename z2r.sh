@@ -2,6 +2,15 @@
 
 set -e
 
+# Для самоперезапуска меню после обновления файлов zator (z2r_relaunch):
+# аргументы запуска — до обработки --tui, PID основного процесса — чтобы не
+# перезапускаться из сабшелла. Маркер ставит deploy_from_tar, когда деплой
+# заменил z2r.sh или z2r_lib/*.sh; остаток от прошлого процесса снимаем.
+Z2R_SCRIPT_ARGV=("$@")
+Z2R_MAIN_PID="$BASHPID"
+Z2R_DEPLOY_RESTART_MARK="/tmp/z2r-deploy-restart.$$"
+rm -f "$Z2R_DEPLOY_RESTART_MARK" 2>/dev/null || true
+
 Z2R_TUI_MODE=0
 if [ "${1:-}" = --tui ]; then
   if [ "$#" -ne 1 ] || [ ! -t 0 ] || [ ! -t 1 ] || [ -z "${TERM:-}" ] || [ "$TERM" = dumb ]; then
@@ -323,6 +332,8 @@ z2r_exec_external_installer() {
 
 #Определяем путь скрипта, подгружаем функции
 SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+# Абсолютный путь к самому скрипту — для самоперезапуска (z2r_relaunch).
+Z2R_SELF="$SCRIPT_DIR/$(basename -- "$0")"
 
 # --- Миграция zator-контента из $ZAPRET2_ROOT в $ZATOR_ROOT ---
 # Исторически весь zator-контент (z2r_lib, lua, webui, extra_strats, lists, files/fake)
@@ -2551,6 +2562,43 @@ z2r_show_error_journal() {
     echo ""
     echo -e "${yellow}Источник: $ZATOR_ROOT/z2r_lib/zapret2-watchdog.log, последние 15 событий. Если пусто — watchdog не установлен или ещё ничего не ловил.${plain}"
   fi
+}
+
+# Самоперезапуск меню после обновления файлов zator (просьба владельца): bash
+# один раз загружает z2r.sh и z2r_lib/*.sh, поэтому после деплоя релиза из п.5
+# меню продолжает работать со старыми функциями, пока пользователь не выйдет и
+# не зайдёт снова, а подсказку «перезапустите меню» мало кто читает. Процесс
+# заменяет сам себя (exec): тот же сценарий, тот же интерпретатор и те же
+# аргументы запуска — ровно как выход и повторный вход. EXIT-ловушка при exec
+# не срабатывает, поэтому терминал TUI и его блокировку возвращаем вручную.
+# Новый z2r.sh и библиотеки проверяем синтаксисом: битый релиз не должен
+# выкидывать пользователя в shell — тогда меню продолжает работать на старом
+# коде, как и раньше. В сабшелле exec заменил бы только его — там только
+# подсказка. Маркер ставит deploy_from_tar (deploy_post_apply).
+Z2R_RELAUNCH_HINT='Файлы zator обновлены — выйдите из меню и запустите z2r заново, чтобы они применились.'
+z2r_relaunch() {
+    local self="${Z2R_SELF:-}" f broken=""
+    if [ "$BASHPID" != "${Z2R_MAIN_PID:-}" ] || [ -z "$self" ] || [ ! -f "$self" ]; then
+        echo -e "${yellow}${Z2R_RELAUNCH_HINT}${plain}"
+        return 0
+    fi
+    [ -z "${LIB_DIR:-}" ] || for f in "$LIB_DIR"/*.sh; do
+        [ -f "$f" ] || continue
+        "$BASH" -n "$f" 2>/dev/null || broken="$broken ${f##*/}"
+    done
+    if ! "$BASH" -n "$self" 2>/dev/null; then
+        broken="$broken ${self##*/}"
+    fi
+    if [ -n "$broken" ]; then
+        echo -e "${red}Меню не перезапущено: обновлённые файлы не проходят проверку синтаксиса —${broken}${plain}"
+        echo -e "${yellow}${Z2R_RELAUNCH_HINT}${plain}"
+        return 0
+    fi
+    if type tui_restore >/dev/null 2>&1; then tui_restore || true; fi
+    if type tui_unlock >/dev/null 2>&1; then tui_unlock || true; fi
+    echo -e "${yellow}Файлы zator обновлены — перезапускаю меню, чтобы они применились.${plain}"
+    sleep 2
+    exec "$BASH" "$self" "${Z2R_SCRIPT_ARGV[@]}"
 }
 
 get_menu() {
