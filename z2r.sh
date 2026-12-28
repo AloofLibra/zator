@@ -2586,6 +2586,8 @@ get_menu() {
     local -a menu_files=()
     local tui_confirm_all='Вы действительно хотите удалить zator и zapret2?'
     local tui_confirm_one='Вы действительно хотите удалить zapret2?'
+    # Старый ui.sh может оставаться на месте при запуске новой версии скрипта.
+    if declare -F ui_new_year >/dev/null; then ui_new_year; fi
     if [ "$Z2R_TUI_MODE" = 1 ]; then
       provider_init_once local
     else
