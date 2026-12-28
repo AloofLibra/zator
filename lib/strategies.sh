@@ -137,6 +137,47 @@ orch_profile_try() {
     fi
 }
 
+# Дополнительный хост проверки профиля (аватарки/постеры YT): сам сайт может
+# открываться, а соседний хост того же списка — нет (другой SNI, ТСПУ пропускает
+# его иначе). Источник: env Z2R_PROFILE_EXTRA_URL_<N> > строка в check_extra.tsv
+# (profile<TAB>url) > встроенный дефолт; «-» в tsv выключает проверку.
+Z2R_PROFILE_EXTRA_DEFAULT_1='https://yt3.ggpht.com/yti/ANjgQV9XnNfBrrLyFPrYhPNTC9xkDdgISTqBCdX5DtVkgd8=s88-c-k-c0x00ffffff-no-rj'
+orch_profile_extra_url() {
+    local profile="$1" var def url=""
+    var="Z2R_PROFILE_EXTRA_URL_${profile}"; def="Z2R_PROFILE_EXTRA_DEFAULT_${profile}"
+    url="${!var:-}"
+    if [ -z "$url" ] && [ -f "$ORCH_DIR/check_extra.tsv" ]; then
+        url="$(awk -F'\t' -v p="$profile" '$1==p {u=$2} END{print u}' "$ORCH_DIR/check_extra.tsv" 2>/dev/null)" || url=""
+    fi
+    url="${url:-${!def:-}}"
+    url="${url%$'\r'}"
+    case "$url" in https://*) printf '%s\n' "$url" ;; *) return 1 ;; esac
+}
+
+# tok|текст — доп. хост проверяется тем же движком, зелёная любая семья.
+orch_extra_verdict() {
+    local url="$1" pref="${2:-any}" out v12 v13 dl v12_6 v13_6 dl_6
+    if z2r_ipv6_available; then
+        out="$(z2r_tls_check_target_dual "$url")" || return 1
+        { IFS= read -r v12; IFS= read -r v13; IFS= read -r dl; IFS= read -r v12_6; IFS= read -r v13_6; IFS= read -r dl_6; } <<< "$out"
+        if [ -n "$v12_6" ] && [ "${v12_6%%|*}" != "N" ]; then
+            z2r_tls_short_result_dual "$v12" "$v13" "$dl" "$v12_6" "$v13_6" "$dl_6" "$pref"
+        else
+            z2r_tls_short_result "$v12" "$v13" "$dl" "$pref"
+        fi
+    else
+        out="$(z2r_tls_check_target "$url")" || return 1
+        { IFS= read -r v12; IFS= read -r v13; IFS= read -r dl; } <<< "$out"
+        z2r_tls_short_result "$v12" "$v13" "$dl" "$pref"
+    fi
+}
+
+orch_profile_extra_host() {
+    local h="${1#*://}"
+    h="${h%%/*}"
+    printf '%s\n' "$h"
+}
+
 # Общий пошаговый цикл; GV-контекст добавляет только один кеш на всю серию.
 # Без программной паузы: каждое переключение и так ждёт ответа человека
 # («1 - сохранить, 0 - отмена, Enter - далее»), пауза нужна только автопрогону.
@@ -180,6 +221,13 @@ _orch_profile_manual_sweep() {
         elif [ -n "$test_url" ]; then
             echo "Проверка доступа: $test_url"
             check_access "$test_url"
+            # Доп. хост профиля (аватарки): отдельная строка вердикта под
+            # основной проверкой — у пользователя виден оба хоста.
+            local extra_url
+            if extra_url="$(orch_profile_extra_url "$profile" 2>/dev/null)"; then
+                echo "Доп. хост: $(orch_profile_extra_host "$extra_url")"
+                check_access "$extra_url"
+            fi
         fi
 
         # Ctrl+C в read возвращает не-ноль: считаем отменой, чтобы лок
@@ -272,9 +320,9 @@ orch_ask_sweep_tls_pref() {
 # иначе целое 1..60 (HEAD-таймаут; докачка масштабируется вдвое).
 orch_ask_sweep_timeout() {
     local ans
-    echo "Таймаут влияет на проверку: больше — для медленных стратегий (wssize, дальние узлы), меньше — для быстрой отбраковки." >&2
+    echo "Таймаут ожидания ответа сайта. При wssize стоит увеличить время ожидания, чтобы не пропустить рабочую стратегию." >&2
     while true; do
-        read -re -p "Таймаут проверки, сек (Enter - оставить как есть, сейчас ${Z2R_TLS_MAX_TIME:-5}; 0 - отмена): " ans || ans=""
+        read -re -p "Таймаут ожидания ответа, сек (Enter - оставить как есть, сейчас ${Z2R_TLS_MAX_TIME:-5}; 0 - отмена): " ans || ans=""
         case "$ans" in
             0) echo "0"; return 0 ;;
             '') return 0 ;;
@@ -366,6 +414,21 @@ orch_gv_trial() (
     else
         echo 'Googlevideo Media UNKNOWN: нет media-модуля. Плюшевый TLS/CDN-тест, без выбора media-победителя.' >&2
     fi
+    # Preflight «жив ли googlevideo-кеш»: один раз перед прогоном стучимся по
+    # IP:443 без SNI (просьба владельца — на VPS кеш может не отвечать вовсе,
+    # тогда стратегии не при чём). Хост — CDN из media-кеша; prepare упал —
+    # хост цели из test_url. Прогон не останавливаем: вердикт виден, решение
+    # за пользователем.
+    if type z2r_gv_cache_preflight >/dev/null 2>&1; then
+        gh=""
+        if [ "${Z2R_MEDIA_READY:-0}" = 1 ] && [ -s "${Z2R_MEDIA_DIR:-}/video.params" ]; then
+            IFS='|' read -r _ _ gh _ < "${Z2R_MEDIA_DIR}/video.params" 2>/dev/null || gh=""
+        fi
+        if [ -z "$gh" ]; then
+            gh="${4:-}"; gh="${gh#*://}"; gh="${gh%%/*}"
+        fi
+        [ -z "$gh" ] || z2r_gv_cache_preflight "$gh" | z2r_gv_cache_preflight_print >&2 || :
+    fi
     # DNS-гейт googlevideo: мусорный резолв — громкое предупреждение перед
     # прогоном. Хост — CDN из media-кеша (его и резолвят media-пробы);
     # prepare упал — гейтим хост цели из test_url. Прогон не останавливаем.
@@ -448,8 +511,14 @@ orch_auto_sweep() {
     case "$tls_pref" in
         12)   goal_txt=", цель TLS 1.2";      goal_list=" (нужен TLS 1.2)" ;;
         13)   goal_txt=", цель TLS 1.3";      goal_list=" (нужен TLS 1.3)" ;;
-        both) goal_txt=", цель TLS 1.2+1.3";  goal_list=" (TLS 1.2 и 1.3)" ;;
+        both) goal_txt=", цель TLS 1.2+1.3";  goal_list=" (нужен TLS 1.2 и 1.3)" ;;
     esac
+    # Доп. хост профиля (аватарки): задаётся orch_profile_extra_url.
+    local extra_url="" extra_host="" extra_out="" extra_tok=""
+    if [ "$kind" = profile ]; then
+        extra_url="$(orch_profile_extra_url "$key" 2>/dev/null)" || extra_url=""
+    fi
+    [ -z "$extra_url" ] || extra_host="$(orch_profile_extra_host "$extra_url")"
     if [ "${_Z2R_GV_TRIAL:-0}" = 1 ]; then
         goal_txt="$goal_txt, media audio/video/середина"
     fi
@@ -464,6 +533,9 @@ orch_auto_sweep() {
 
     local total=$((max - start + 1))
     echo -e "${cyan}Автопрогон: стратегии ${start}-${max} (${total} шт., примерно $((total * 5 + (total - 1) * pause_sec)) сек, пауза ${pause_sec} сек между стратегиями, таймаут ${Z2R_TLS_MAX_TIME} сек${goal_txt}). Ctrl+C - прервать.${plain}"
+    if [ -n "$extra_url" ]; then
+        echo "Доп. хост: ${extra_host} — стратегия зелёная только при успехе обоих хостов."
+    fi
     # Ctrl+C не должен ронять скрипт: под set -e прерванный curl/sleep завершает
     # всю функцию раньше флага. Отключаем -e на время прогона и восстанавливаем.
     local had_e=0
@@ -546,6 +618,19 @@ orch_auto_sweep() {
             fi
         fi
         token="${short%%|*}"; short="${short#*|}"
+        # Доп. хост профиля (аватарки): зелёная только при успехе обоих хостов;
+        # проверяется лишь когда основной хост прошёл, остальное не стоит времени.
+        if [ "$token" = ok ] && [ -n "$extra_url" ]; then
+            if extra_out="$(orch_extra_verdict "$extra_url" "$tls_pref")"; then
+                extra_tok="${extra_out%%|*}"; extra_out="${extra_out#*|}"
+                # Сайт работает, отвалился только доп. хост — частичный успех
+                # (WARN), а не провал; в зелёные такая стратегия всё равно не попадает.
+                case "$extra_tok" in
+                    ok) ;;
+                    *) token=warn; short="сайт OK, ${extra_host} не прошёл (${extra_tok}): ${extra_out}" ;;
+                esac
+            fi
+        fi
         if [ "$orch_auto_sweep_interrupted" = 1 ] || {
             [ "${_Z2R_GV_TRIAL:-0}" = 1 ] && [ -n "${Z2R_SUPERSWEEP_DIR:-}" ] && [ -e "$Z2R_SUPERSWEEP_DIR/cancel" ]
         }; then

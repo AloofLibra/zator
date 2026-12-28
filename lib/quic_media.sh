@@ -1163,6 +1163,13 @@ _z2r_quic_trial() (
         z2r_quic_offer_blind || :
         return 0
     fi
+    # Preflight «жив ли googlevideo-кеш» (по IP:443 без SNI) — один раз перед
+    # прогоном, тем же хостом, что и медиа-пробы. Прогон не останавливаем.
+    if type z2r_gv_cache_preflight >/dev/null 2>&1; then
+        gh=""
+        IFS='|' read -r _ _ gh _ < "${Z2R_MEDIA_DIR}/video.params" 2>/dev/null || gh=""
+        [ -z "$gh" ] || z2r_gv_cache_preflight "$gh" | z2r_gv_cache_preflight_print >&2 || :
+    fi
     # DNS-гейт googlevideo: мусорный резолв — громкое предупреждение перед
     # прогоном (проба и так честно отчитается DNS-ошибкой, предупреждение
     # объясняет почему). Прогон НЕ останавливаем: пусть стратегии покажут

@@ -1109,6 +1109,7 @@ extra_strats/cache/orchestra/mode_override.tsv
 extra_strats/cache/orchestra/clonesize.tsv
 extra_strats/cache/orchestra/custom_strategies.tsv
 extra_strats/cache/orchestra/custom_blobs.tsv
+extra_strats/cache/orchestra/check_extra.tsv
 files/fake/custom_blob
 EOF
   # самый свежий архив результатов суперавтопрогона едет в бэкапе вместе с

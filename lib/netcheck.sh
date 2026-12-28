@@ -1331,6 +1331,74 @@ z2r_gv_dns_gate() {
     return 0
 }
 
+# Preflight «жив ли googlevideo-кеш вообще» (просьба владельца): на некоторых
+# VPS GGC-узел не отвечает даже на голый IP:443 — там никакая подмена SNI не
+# поможет, а пользователь бьётся со стратегиями вслепую. Один раз перед прогоном
+# стучимся по IP:443 (SNI при этом НЕ отправляем — иначе проверка сама зависит
+# от обхода) и печатаем вердикт: ПРОЙДЕНА / НЕ ПРОЙДЕНА. Любой HTTP-код
+# (живой GGC на «https://IP/» отдаёт 301) = кеш жив; 000 = не отвечает.
+# Печатает «rc|code|time|ip»: rc 0 = отвечает; 1 = не отвечает; 2 = нет IP.
+# Кеш на процесс по хосту (Z2R_GV_CACHE_FORCE=1 — повторить).
+z2r_gv_cache_preflight() {
+    local host="$1" parsed ips ip out rc=1 code=000 t=0 t0
+    case "$host" in http://*|https://*) host="${host#*://}"; host="${host%%/*}" ;; esac
+    host="${host%%:*}"
+    [ -n "$host" ] || { printf '2|000|0|\n'; return 0; }
+    case "${_Z2R_GV_CACHE_HOST:-}" in
+        "$host") [ "${Z2R_GV_CACHE_FORCE:-0}" = 1 ] || { printf '%s\n' "${_Z2R_GV_CACHE_OUT:-2|000|0|}"; return 0; } ;;
+    esac
+    # Системный резолвер — тот же, которым ходят медиа-пробы; заглушки отсеиваем.
+    parsed="$(nslookup "$host" 2>/dev/null | z2r_dns_parse_addrs '')"
+    ips="${parsed%%|*}"
+    rc=2; ip=""
+    # Не более 3 адресов: узнать, жив ли узел, а не объехать все его IP.
+    for ip in $(printf '%s\n' "$ips" | tr ' ' '\n' | head -n 3); do
+        [ -n "$ip" ] || continue
+        rc=1
+        # Без SNI (curl на голый IP server_name не шлёт), -k: валидного
+        # сертификата для IP не бывает. Короткий таймаут: живой узел отвечает < 1с.
+        # Время меряем сами: %{time_total} у busybox-curl — микросекунды.
+        t0=$(date +%s)
+        out="$(curl -4 -sk -o /dev/null --connect-timeout 3 --max-time 5 \
+            -w '%{http_code}' "https://${ip}/" 2>/dev/null)"
+        code="${out:-000}"
+        t=$(( $(date +%s) - t0 ))
+        case "$code" in ''|000) continue ;; esac
+        rc=0
+        break
+    done
+    _Z2R_GV_CACHE_HOST="$host"; _Z2R_GV_CACHE_OUT="$rc|$code|$t|$ip"
+    printf '%s\n' "$_Z2R_GV_CACHE_OUT"
+}
+
+# Громкий вердикт preflight в stderr (не ломает контракты orch_ask_*):
+# зелёная строка — прошёл; красный блок — не прошёл, дальше подбирать стратегию
+# googlevideo почти бессмысленно (но прогон не останавливаем — решение за
+# пользователем). Возвращает rc строки preflight.
+z2r_gv_cache_preflight_print() {
+    local line="$1" rc code t ip
+    IFS='|' read -r rc code t ip <<< "$line"
+    case "$rc" in
+        0)
+            echo -e "${green:-}Проверка googlevideo-кеша ПРОЙДЕНА: узел ${ip} отвечает (HTTP ${code} за ${t}с).${plain:-}" >&2
+            ;;
+        2)
+            echo -e "${yellow:-}Проверка googlevideo-кеша: не удалось определить (нет IP для хоста).${plain:-}" >&2
+            ;;
+        *)
+            echo "" >&2
+            echo -e "${red:-}=================================================================${plain:-}" >&2
+            echo -e "${red:-}  GOOGLEVIDEO-КЕШ НЕ ОТВЕЧАЕТ ДАЖЕ НА ПРЯМОЙ ЗАПРОС ПО IP:443.${plain:-}" >&2
+            echo -e "${red:-}  С подменой SNI видео через него всё равно не пойдёт —${plain:-}" >&2
+            echo -e "${red:-}  подбирать стратегии googlevideo дальше почти бессмысленно.${plain:-}" >&2
+            [ -z "$ip" ] || echo -e "${red:-}  Проверено: ${ip}:443 — ответа нет за ${t:-5}с.${plain:-}" >&2
+            echo -e "${red:-}=================================================================${plain:-}" >&2
+            echo "" >&2
+            ;;
+    esac
+    return "$rc"
+}
+
 # Большая бирюзовая подсказка после ПОЛНОГО краса YouTube (просьба автора):
 # когда ни одна стратегия не открыла youtube, дело почти всегда не в
 # стратегиях, а в залипшем канале/сессиях провайдера — перезагрузка роутера
@@ -1498,12 +1566,22 @@ check_googlevideo_access() {
 }
 
 check_access_list() {
+   local gv_pf_host=""
    if ! check_dns "rutracker.org"; then
       echo -e "${yellow}DNS-проверка завершилась предупреждением, продолжаю остальные тесты.${plain}"
    fi
 
    echo "Проверка доступности youtube.com (YT TCP)"
    check_access "https://www.youtube.com/"
+   # Preflight «жив ли googlevideo-кеш» (по IP:443 без SNI) — ОДИН раз за
+   # пункт 01, до TCP- и QUIC-проверок видео (обе живут в сабшеллах и кеш
+   # процесса не наследуют). Хост кластера — тот же, что у TLS-фолбэка ниже.
+   if type z2r_gv_cache_preflight >/dev/null 2>&1; then
+      gv_pf_host="$(get_yt_cluster_domain 2>/dev/null)" || gv_pf_host=""
+      if [ -n "$gv_pf_host" ]; then
+         z2r_gv_cache_preflight "$gv_pf_host" | z2r_gv_cache_preflight_print || true
+      fi
+   fi
    check_googlevideo_access "${Z2R_MEDIA_DEFAULT_VIDEO_ID:-}"
    # QUIC-проверка видео (профиль 5) — опциональный модуль: на старых
    # бутстрапах quic_media.sh нет, тогда пункт просто отсутствует.

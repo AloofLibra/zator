@@ -1114,6 +1114,14 @@ _supersweep_prepare_media() {
         echo resolver_unavailable > "$dir/media-status"
     fi
     [ "$probe" = 0 ] || supersweep_probe_stop || return 1
+    # Preflight «жив ли googlevideo-кеш» (по IP:443 без SNI) — один раз перед
+    # gv-фазой. Именно ПОСЛЕ остановки изолированного пробника: проверка идёт
+    # рабочим каналом, как у пользователя. Прогон не останавливаем.
+    if type z2r_gv_cache_preflight >/dev/null 2>&1; then
+        gh=""
+        IFS='|' read -r _ _ gh _ < "${Z2R_MEDIA_DIR:-}/video.params" 2>/dev/null || gh=""
+        [ -z "$gh" ] || z2r_gv_cache_preflight "$gh" | z2r_gv_cache_preflight_print >&2 || :
+    fi
     return 0
 }
 
