@@ -1343,7 +1343,8 @@ z2r_gv_dns_gate() {
 # v6 media OK). Override Z2R_IPV6_AVAILABLE=0 изолированного прогона здесь
 # нейтрализуем: это прямая диагностика узла рабочим каналом, а не проба.
 # Печатает строку «4|rc|code|time|ip», а когда v4 не ответил — ещё и
-# «6|st|code|time|ip»: rc 0 = отвечает; 1 = не отвечает; 2 = нет адресов;
+# «6|st|code|time|ip»: rc 0 = отвечает; 1 = не отвечает; 2 = нет публичных
+# адресов;
 # st (v6): 0 = отвечает, 1 = не отвечает, skip = не проверялся (ip = причина:
 # noroute | noaddr). ip — проверенные адреса через запятую.
 z2r_gv_cache_preflight() {
@@ -1351,9 +1352,70 @@ z2r_gv_cache_preflight() {
     case "$host" in http://*|https://*) host="${host#*://}"; host="${host%%/*}" ;; esac
     host="${host%%:*}"
     [ -n "$host" ] || { printf '4|2|000|0|\n'; return 0; }
-    # Системный резолвер — тот же, которым ходят медиа-пробы.
-    parsed="$(nslookup "$host" 2>/dev/null | z2r_dns_parse_addrs '')"
-    v4="${parsed%%|*}"; v6="${parsed#*|}"
+    # Системный резолвер — тот же, которым ходят медиа-пробы. Шапку ответа
+    # (Server/Address самого резолвера, у systemd-resolved это 127.0.0.53)
+    # отбрасываем: живой кейс — nginx на 0.0.0.0:443 VPS ответил 200 на
+    # «адрес кеша» 127.0.0.53, и preflight ложно прошёл. От ответа шапку во всех
+    # вариантах nslookup (systemd-resolved, busybox, Windows с любым языком
+    # подписей и CRLF) отделяет пустая строка; нет её — берём весь вывод, но
+    # первый адрес в нём всегда адрес резолвера. Второй слой — только публичные
+    # адреса: серые адреса и заглушки (v4 — z2r_gv_dns_split4, v6 — 2000::/3).
+    # stdin nslookup закрываем: в не-терминальных контекстах (скрипт из stdin,
+    # CGI) nslookup может читать поток ввода.
+    parsed="$(nslookup "$host" 2>/dev/null </dev/null | awk '
+        function isip(t,   a, k) {
+            if (t ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+                if (split(t, a, ".") != 4) return 0
+                for (k = 1; k <= 4; k++) if (a[k] + 0 > 255) return 0
+                return 1
+            }
+            if (t ~ /^[0-9a-fA-F:]+$/ && t ~ /:/) return 1
+            return 0
+        }
+        function toks(s,   n, i, t) {
+            sub(/\r$/, "", s); gsub(/[#,;()]/, " ", s)
+            n = split(s, TOK, /[ \t]+/)
+            for (i = 1; i <= n; i++) {
+                t = TOK[i]; sub(/:$/, "", t); sub(/\.$/, "", t)
+                TOKN[i] = (t != "" && isip(t)) ? t : ""
+            }
+            return n
+        }
+        function scan(s,   n, i, t) {
+            n = toks(s)
+            for (i = 1; i <= n; i++) {
+                t = TOKN[i]
+                if (t == "" || (t in seen)) continue
+                seen[t] = 1
+                if (!sep && !res) { res = 1; continue }
+                if (t ~ /\./) v4 = v4 (v4 == "" ? "" : " ") t
+                else if (tolower(t) ~ /^[23][0-9a-f]*:/) v6 = v6 (v6 == "" ? "" : " ") t
+            }
+        }
+        function hasip(s,   n, i) {
+            n = toks(s)
+            for (i = 1; i <= n; i++) if (TOKN[i] != "") return 1
+            return 0
+        }
+        {
+            line[++n] = $0
+            if (!sep && NR > 1 && /^[ \t\r]*$/) sep = n
+        }
+        END {
+            if (n > 0) {
+                start = 1
+                if (sep) {
+                    start = sep + 1
+                    body = 0
+                    for (i = start; i <= n; i++) if (hasip(line[i])) body = 1
+                    if (!body) start = 1
+                }
+                for (i = start; i <= n; i++) scan(line[i])
+            }
+            printf "%s|%s\n", v4, v6
+        }')"
+    v4="$(printf '%s\n' "${parsed%%|*}" | tr ' ' '\n' | z2r_gv_dns_split4 | cut -d'|' -f1)"
+    v6="${parsed#*|}"
     # Без SNI (curl на голый IP server_name не шлёт), -k: валидного
     # сертификата для IP не бывает. Короткий таймаут: живой узел отвечает < 1с.
     # Время меряем сами: %{time_total} у busybox-curl — микросекунды.
@@ -1422,7 +1484,7 @@ z2r_gv_cache_preflight_print() {
             return 0
             ;;
         2)
-            echo -e "${yellow:-}Проверка googlevideo-кеша: не удалось определить (нет IP для хоста).${plain:-}" >&2
+            echo -e "${yellow:-}Проверка googlevideo-кеша: не удалось определить (нет публичного IP у хоста).${plain:-}" >&2
             return 2
             ;;
     esac
