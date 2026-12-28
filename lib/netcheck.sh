@@ -1334,69 +1334,124 @@ z2r_gv_dns_gate() {
 # Preflight «жив ли googlevideo-кеш вообще» (просьба владельца): на некоторых
 # VPS GGC-узел не отвечает даже на голый IP:443 — там никакая подмена SNI не
 # поможет, а пользователь бьётся со стратегиями вслепую. Один раз перед прогоном
-# стучимся по IP:443 (SNI при этом НЕ отправляем — иначе проверка сама зависит
-# от обхода) и печатаем вердикт: ПРОЙДЕНА / НЕ ПРОЙДЕНА. Любой HTTP-код
-# (живой GGC на «https://IP/» отдаёт 301) = кеш жив; 000 = не отвечает.
-# Печатает «rc|code|time|ip»: rc 0 = отвечает; 1 = не отвечает; 2 = нет IP.
-# Кеш на процесс по хосту (Z2R_GV_CACHE_FORCE=1 — повторить).
+# резолвим хост кеша системным DNS и стучимся https://IP/ (SNI при этом НЕ
+# отправляем — иначе проверка сама зависит от обхода). Любой HTTP-код
+# (живой GGC на пустой путь отдаёт 301/404) = узел жив; 000 = не отвечает.
+# Семьи: сначала IPv4 (до 3 адресов); если он не ответил — IPv6 (до 2 адресов,
+# когда есть глобальный адрес с маршрутом и AAAA у хоста): живой кеш на VPS
+# может отвечать только по v6 (живой кейс владельца: v4 network_error,
+# v6 media OK). Override Z2R_IPV6_AVAILABLE=0 изолированного прогона здесь
+# нейтрализуем: это прямая диагностика узла рабочим каналом, а не проба.
+# Печатает строку «4|rc|code|time|ip», а когда v4 не ответил — ещё и
+# «6|st|code|time|ip»: rc 0 = отвечает; 1 = не отвечает; 2 = нет адресов;
+# st (v6): 0 = отвечает, 1 = не отвечает, skip = не проверялся (ip = причина:
+# noroute | noaddr). ip — проверенные адреса через запятую.
 z2r_gv_cache_preflight() {
-    local host="$1" parsed ips ip out rc=1 code=000 t=0 t0
+    local host="$1" parsed v4 v6 ip a6 out code=000 t=0 t0 tried="" rc6=skip code6=000 t6=0 ip6=""
     case "$host" in http://*|https://*) host="${host#*://}"; host="${host%%/*}" ;; esac
     host="${host%%:*}"
-    [ -n "$host" ] || { printf '2|000|0|\n'; return 0; }
-    case "${_Z2R_GV_CACHE_HOST:-}" in
-        "$host") [ "${Z2R_GV_CACHE_FORCE:-0}" = 1 ] || { printf '%s\n' "${_Z2R_GV_CACHE_OUT:-2|000|0|}"; return 0; } ;;
-    esac
-    # Системный резолвер — тот же, которым ходят медиа-пробы; заглушки отсеиваем.
+    [ -n "$host" ] || { printf '4|2|000|0|\n'; return 0; }
+    # Системный резолвер — тот же, которым ходят медиа-пробы.
     parsed="$(nslookup "$host" 2>/dev/null | z2r_dns_parse_addrs '')"
-    ips="${parsed%%|*}"
-    rc=2; ip=""
-    # Не более 3 адресов: узнать, жив ли узел, а не объехать все его IP.
-    for ip in $(printf '%s\n' "$ips" | tr ' ' '\n' | head -n 3); do
+    v4="${parsed%%|*}"; v6="${parsed#*|}"
+    # Без SNI (curl на голый IP server_name не шлёт), -k: валидного
+    # сертификата для IP не бывает. Короткий таймаут: живой узел отвечает < 1с.
+    # Время меряем сами: %{time_total} у busybox-curl — микросекунды.
+    for ip in $(printf '%s\n' "$v4" | tr ' ' '\n' | head -n 3); do
         [ -n "$ip" ] || continue
-        rc=1
-        # Без SNI (curl на голый IP server_name не шлёт), -k: валидного
-        # сертификата для IP не бывает. Короткий таймаут: живой узел отвечает < 1с.
-        # Время меряем сами: %{time_total} у busybox-curl — микросекунды.
+        tried="${tried:+$tried, }$ip"
         t0=$(date +%s)
         out="$(curl -4 -sk -o /dev/null --connect-timeout 3 --max-time 5 \
             -w '%{http_code}' "https://${ip}/" 2>/dev/null)"
-        code="${out:-000}"
-        t=$(( $(date +%s) - t0 ))
+        code="${out%%|*}"; t=$(( $(date +%s) - t0 ))
         case "$code" in ''|000) continue ;; esac
-        rc=0
-        break
+        printf '4|0|%s|%s|%s\n' "$code" "$t" "$ip"
+        return 0
     done
-    _Z2R_GV_CACHE_HOST="$host"; _Z2R_GV_CACHE_OUT="$rc|$code|$t|$ip"
-    printf '%s\n' "$_Z2R_GV_CACHE_OUT"
+    if [ -z "$v4" ] && [ -z "$v6" ]; then
+        printf '4|2|000|0|\n'
+        return 0
+    fi
+    if type z2r_ipv6_available >/dev/null 2>&1 && Z2R_IPV6_AVAILABLE= Z2R_IPV6_STATE= z2r_ipv6_available; then
+        if [ -z "$v6" ]; then
+            rc6=skip; ip6=noaddr
+        else
+            rc6=1
+            for a6 in $(printf '%s\n' "$v6" | tr ' ' '\n' | head -n 2); do
+                [ -n "$a6" ] || continue
+                ip6="${ip6:+$ip6, }$a6"
+                t0=$(date +%s)
+                out="$(curl -6 -sk -o /dev/null --connect-timeout 3 --max-time 5 \
+                    -w '%{http_code}' "https://[$a6]/" 2>/dev/null)"
+                code6="${out%%|*}"; t6=$(( $(date +%s) - t0 ))
+                case "$code6" in ''|000) continue ;; esac
+                rc6=0; ip6="$a6"
+                break
+            done
+        fi
+    else
+        rc6=skip; ip6=noroute
+    fi
+    printf '4|1|000|%s|%s\n6|%s|%s|%s|%s\n' "$t" "$tried" "$rc6" "$code6" "$t6" "$ip6"
 }
 
-# Громкий вердикт preflight в stderr (не ломает контракты orch_ask_*):
-# зелёная строка — прошёл; красный блок — не прошёл, дальше подбирать стратегию
-# googlevideo почти бессмысленно (но прогон не останавливаем — решение за
-# пользователем). Возвращает rc строки preflight.
+# Громкий вердикт preflight в stderr (не ломает контракты orch_ask_*).
+# Строки приходят аргументом либо по stdin (все точки вызова — конвейер за
+# preflight); пустой/битый вывод трактуется как «не удалось определить», но
+# никогда не как «кеш мёртв». rc: 0 = кеш отвечает (v4 или v6), 1 = не отвечает,
+# 2 = определить не удалось.
 z2r_gv_cache_preflight_print() {
-    local line="$1" rc code t ip
-    IFS='|' read -r rc code t ip <<< "$line"
+    local line="${1:-}" l v4="" v6="" rc code t ip st code6 t6 ip6 why
+    if [ -z "$line" ]; then
+        [ -t 0 ] || while IFS= read -r l; do line="${line:+$line$'\n'}$l"; done
+    fi
+    while IFS= read -r l; do
+        case "$l" in
+            4\|*) v4="${l#4|}" ;;
+            6\|*) v6="${l#6|}" ;;
+            '') ;;
+            *) v4="$l" ;;
+        esac
+    done <<< "$line"
+    IFS='|' read -r rc code t ip <<< "$v4"
+    case "$rc" in 0|1|2) ;; *) rc=2 ;; esac
+    IFS='|' read -r st code6 t6 ip6 <<< "$v6"
     case "$rc" in
         0)
-            echo -e "${green:-}Проверка googlevideo-кеша ПРОЙДЕНА: узел ${ip} отвечает (HTTP ${code} за ${t}с).${plain:-}" >&2
+            echo -e "${green:-}Проверка googlevideo-кеша: ПРОЙДЕНА по IPv4 (${ip}, HTTP ${code} за ${t}с).${plain:-}" >&2
+            return 0
             ;;
         2)
             echo -e "${yellow:-}Проверка googlevideo-кеша: не удалось определить (нет IP для хоста).${plain:-}" >&2
-            ;;
-        *)
-            echo "" >&2
-            echo -e "${red:-}=================================================================${plain:-}" >&2
-            echo -e "${red:-}  GOOGLEVIDEO-КЕШ НЕ ОТВЕЧАЕТ ДАЖЕ НА ПРЯМОЙ ЗАПРОС ПО IP:443.${plain:-}" >&2
-            echo -e "${red:-}  С подменой SNI видео через него всё равно не пойдёт —${plain:-}" >&2
-            echo -e "${red:-}  подбирать стратегии googlevideo дальше почти бессмысленно.${plain:-}" >&2
-            [ -z "$ip" ] || echo -e "${red:-}  Проверено: ${ip}:443 — ответа нет за ${t:-5}с.${plain:-}" >&2
-            echo -e "${red:-}=================================================================${plain:-}" >&2
-            echo "" >&2
+            return 2
             ;;
     esac
-    return "$rc"
+    # v4 не ответил, v6 ответил: кеш жив, видео пойдёт только по IPv6.
+    if [ "$st" = 0 ]; then
+        local v4txt="IPv4 не отвечает"
+        [ -n "$ip" ] || v4txt="IPv4-адресов нет"
+        echo -e "${yellow:-}Проверка googlevideo-кеша: ${v4txt}, IPv6 отвечает (HTTP ${code6} за ${t6}с).${plain:-}" >&2
+        echo "Узел IPv6: ${ip6}. Видео пойдёт только по IPv6." >&2
+        return 0
+    fi
+    case "$st" in
+        skip) case "$ip6" in noaddr) why="не проверялся, нет AAAA-записи у хоста" ;; *) why="не проверялся, нет глобального IPv6-адреса или маршрута" ;; esac ;;
+        *) why="${ip6} — ответа нет" ;;
+    esac
+    echo "" >&2
+    echo -e "${red:-}=================================================================${plain:-}" >&2
+    echo -e "${red:-}  GOOGLEVIDEO-КЕШ НЕ ОТВЕЧАЕТ НА ПРЯМОЙ ЗАПРОС ПО IP:443.${plain:-}" >&2
+    if [ -n "$ip" ]; then
+        echo -e "${red:-}  По IPv4 (${ip}): ответа нет.${plain:-}" >&2
+    else
+        echo -e "${red:-}  По IPv4: адресов нет.${plain:-}" >&2
+    fi
+    echo -e "${red:-}  По IPv6: ${why}.${plain:-}" >&2
+    echo -e "${red:-}  С подменой SNI видео через него не пойдёт — подбирать стратегии${plain:-}" >&2
+    echo -e "${red:-}  googlevideo дальше почти бессмысленно.${plain:-}" >&2
+    echo -e "${red:-}=================================================================${plain:-}" >&2
+    echo "" >&2
+    return 1
 }
 
 # Большая бирюзовая подсказка после ПОЛНОГО краса YouTube (просьба автора):
