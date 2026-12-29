@@ -69,16 +69,43 @@ _zh_mark_dec() {
 	return 0
 }
 
+# Признак поддержки start-fw4/6 : строка ZAPRET2_FW_FAMILY_API=1 в functions
+# или в самом init (оверлей zator). Читается встроенным read, без процессов,
+# и один раз за запуск. Сборки без признака остаются на start-fw.
+_zh_fw_family_api() {
+	[ -z "${_zh_fwapi:-}" ] || return 0
+	_zh_fwapi=0
+	for _zh_f in "$_zh_base/init.d/sysv/functions" "$_zh_init"; do
+		[ -r "$_zh_f" ] || continue
+		while read -r _zh_l; do
+			case "$_zh_l" in
+				ZAPRET2_FW_FAMILY_API=*)
+					case "${_zh_l#ZAPRET2_FW_FAMILY_API=}" in ''|0|*[!0-9]*) ;; *) _zh_fwapi=1 ;; esac
+					;;
+			esac
+		done < "$_zh_f"
+		[ "$_zh_fwapi" = 0 ] || break
+	done
+	return 0
+}
+
 # Восстановление : только apply. Идемпотентен, ставит ровно недостающее,
-# рабочий поток не трогает. Никогда restart-fw. Вывод последней попытки —
-# в RAM-файле рядом с журналом. Ожидание xtables-lock в конфиг не добавляем :
-# на Entware 1.4.21 голый -w ждёт бесконечно, зависший держатель повесил бы
-# хук; гонку закрывает связка «восстановил, проверил, повторил».
+# рабочий поток не трогает. Никогда restart-fw. $1 - семейство 4|6 (пусто =
+# оба) : init с признаком применяет одно семейство, restore вдвое дешевле.
+# Вывод последней попытки — в RAM-файле рядом с журналом. Ожидание xtables-lock
+# в конфиг не добавляем : на Entware 1.4.21 голый -w ждёт бесконечно,
+# зависший держатель повесил бы хук; гонку закрывает связка «восстановил,
+# проверил, повторил».
 _zh_restore() {
+	_zh_cmd=start-fw
+	if [ -n "${1:-}" ]; then
+		_zh_fw_family_api
+		[ "$_zh_fwapi" = 1 ] && _zh_cmd="start-fw$1"
+	fi
 	if [ -x "$_zh_init" ]; then
-		"$_zh_init" start-fw > "$_zh_log.restore" 2>&1
+		"$_zh_init" "$_zh_cmd" > "$_zh_log.restore" 2>&1
 	else
-		sh "$_zh_init" start-fw > "$_zh_log.restore" 2>&1
+		sh "$_zh_init" "$_zh_cmd" > "$_zh_log.restore" 2>&1
 	fi
 	return 0
 }
@@ -433,7 +460,7 @@ _zh_family() {
 		if [ "$_zh_tries" -ge 3 ]; then _zh_verdict=fail; _zh_detail="$_zh_why0; last:$_zh_why"; break; fi
 		[ "$_zh_tries" = 0 ] || sleep 2
 		_zh_tries=$((_zh_tries + 1))
-		[ -z "$_zh_why" ] || _zh_restore
+		[ -z "$_zh_why" ] || _zh_restore "$1"
 		[ "$_zh_scp" = 0 ] || _zh_scope_reconcile
 	done
 	_zh_extra=

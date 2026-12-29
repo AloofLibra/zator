@@ -641,6 +641,43 @@ printf '#!/bin/sh\nexit 0\n' > "$WORK/nohook-ndm/000-zapret2.sh"
   ' ) > "$WORK/nohook2.out" 2>&1 || { cat "$WORK/nohook2.out"; fail "сбой sync ndm-хука не должен блокировать применение конфига"; }
 ok "ndm-хук: нет в системе - не ставится; сбой sync - предупреждение, конфиг применён"
 
+# (f) родной init форка с меткой Z2R_INIT_API не ниже требуемой: деплой его не
+# трогает (копия оверлея больше не устаревает с каждым релизом форка).
+# (g) метки нет, она ниже требуемой или не число: ставится оверлей, как прежде.
+#     $1 - строка метки (пусто = без метки), $2 - требуемый номер, $3 - ждём оверлей (1|0)
+native_check() {
+  rm -rf "$WORK/native-zator" "$WORK/native-zapret2"
+  mkdir -p "$WORK/native-zator/.deploy-payload/Entware" "$WORK/native-zapret2/init.d/sysv"
+  cp -f "$REPO_DIR/config.default" "$WORK/native-zator/.deploy-payload/config.default"
+  cp -f "$REPO_DIR/Entware/zapret" "$WORK/native-zator/.deploy-payload/Entware/zapret"
+  printf 'LIVE\n' > "$WORK/native-zapret2/config"
+  { printf '#!/bin/sh\n'; [ -z "$1" ] || printf '%s\n' "$1"; printf '# NATIVE-INIT\n'; } > "$WORK/native-zapret2/init.d/sysv/zapret2"
+  chmod +x "$WORK/native-zapret2/init.d/sysv/zapret2"
+  cp -f "$WORK/native-zapret2/init.d/sysv/zapret2" "$WORK/native-orig"
+  ( cd "$REPO_DIR" &&
+    ZATOR_ROOT="$WORK/native-zator" ZAPRET2_ROOT="$WORK/native-zapret2" MARK="$WORK/native-apply.mark" REQ="$2" \
+    WANT_OVERLAY="$3" OVERLAY="$REPO_DIR/Entware/zapret" ORIG="$WORK/native-orig" \
+    bash -c '
+      source lib/deploy.sh >/dev/null 2>&1
+      . "$PWD/lib/config.sh"
+      Z2R_INIT_API_REQUIRED="$REQ"	# какой номер требует этот zator (для теста)
+      z2r_detect_platform() { :; }
+      Z2R_PLATFORM_DETECTED=1
+      hardware=keenetic release=entware OSystem=entware
+      config_apply_from_default() { echo applied >> "$MARK"; }
+      deploy_apply_config_default >/dev/null 2>&1 || exit 1
+      [ -s "$MARK" ] || exit 1
+      if [ "$WANT_OVERLAY" = 1 ]; then cmp -s "$ZAPRET2_ROOT/init.d/sysv/zapret2" "$OVERLAY"; else cmp -s "$ZAPRET2_ROOT/init.d/sysv/zapret2" "$ORIG"; fi
+    ' ) > "$WORK/native.out" 2>&1 || { cat "$WORK/native.out"; fail "init Keenetic обработан неверно (метка «$1», требуемый $2, оверлей=$3)"; }
+}
+native_check 'Z2R_INIT_API=1' 1 0
+native_check 'Z2R_INIT_API=2' 1 0
+native_check '' 1 1
+native_check 'Z2R_INIT_API=0' 1 1
+native_check 'Z2R_INIT_API=abc' 1 1
+native_check 'Z2R_INIT_API=1' 2 1
+ok "родной init с меткой Z2R_INIT_API не ниже требуемой деплой не трогает; иначе ставится оверлей"
+
 # --- 4b-2. webui-only деплой не трогает живой конфиг ---
 # регресс: безусловный deploy_apply_config_default в конце deploy_apply_staging
 # применял к живому конфигу устаревший payload config.default от прошлого

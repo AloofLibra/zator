@@ -84,14 +84,15 @@ echo "sleep: $*" >> "${Z2R_HOOK_STATE:?}/calls.log"
 EOF
 printf '#!/bin/sh\nexit 0\n' > "$BIN/ndm"
 # init: start-fw применяет список «таблица|цепочка|правило» как настоящий
-# init (-C || -I); при restore_noop ничего не делает (restore не помогает).
+# init (-C || -I); start-fw4 / start-fw6 — одно семейство; при restore_noop
+# ничего не делает (restore не помогает).
 cat > "$Z2/init.d/sysv/zapret2" <<'EOF'
 #!/bin/sh
 ST=${Z2R_HOOK_STATE:?}
 echo "init: $*" >> "$ST/calls.log"
-[ "$1" = start-fw ] || exit 0
+case "$1" in start-fw) set -- iptables ip6tables ;; start-fw4) set -- iptables ;; start-fw6) set -- ip6tables ;; *) exit 0 ;; esac
 [ -f "$ST/restore_noop" ] && exit 0
-for fam in iptables ip6tables; do
+for fam; do
 	f="$ST/apply.$fam"
 	[ -f "$f" ] || continue
 	while IFS='|' read -r table chain rule; do
@@ -102,6 +103,7 @@ done
 exit 0
 EOF
 chmod +x "$BIN"/* "$Z2/init.d/sysv/zapret2"
+cp "$Z2/init.d/sysv/zapret2" "$TMP/init.orig"
 
 # Хук зовёт reconcile через реальные lib/config.sh и сценарий client scope;
 # первая строка lib фиксирует сам факт подключения. Если на машине есть
@@ -475,6 +477,39 @@ EOF
   reset; wipe iptables.mangle "$ZAPRET_RE"; printf 'FWTYPE=iptables\n' > "$SS/probe/transport.env"
   run mangle iptables
   [ "$(grep -n '^init: start-fw$' "$ST/calls.log" | head -n 1 | cut -d: -f1)" -lt "$(grep -n 'ss: reconcile' "$ST/calls.log" | head -n 1 | cut -d: -f1)" ] || fail 'x: supersweep reconcile прошёл до restore'
+  # start-fw4/6 : init с признаком ZAPRET2_FW_FAMILY_API восстанавливает одно
+  # семейство ; без признака хук остаётся на start-fw.
+  defaults; reset
+  wipe iptables.mangle "$ZAPRET_RE"; wipe ip6tables.mangle "$ZAPRET_RE"
+  run mangle ''
+  need '^init: start-fw$' 1 fw; need '^init: start-fw4$' 0 fw; need '^init: start-fw6$' 0 fw
+  # один start-fw восстанавливает оба семейства : второе уже цело
+  want 'ip6tables/mangle intact tries=0' fw
+  # признак в functions : каждому сломанному семейству — своя команда
+  mkdir -p "$Z2/init.d/sysv"
+  printf '#!/bin/sh\nZAPRET2_FW_FAMILY_API=1\n' > "$Z2/init.d/sysv/functions"
+  reset
+  wipe iptables.mangle "$ZAPRET_RE"; wipe ip6tables.mangle "$ZAPRET_RE"
+  run mangle ''
+  need '^init: start-fw4$' 1 fw; need '^init: start-fw6$' 1 fw; need '^init: start-fw$' 0 fw
+  grep -c 'restore tries=1' "$LOG" | grep -qx 2 || fail "fw: с признаком ожидались две строки restore: $(tr '\n' ';' < "$LOG")"
+  # целое семейство не трогается : сломан только IPv6 — одна start-fw6
+  reset; wipe ip6tables.mangle "$ZAPRET_RE"
+  run mangle ''
+  need '^init: start-fw4$' 0 fw; need '^init: start-fw6$' 1 fw; want 'ip6tables/mangle restore tries=1' fw
+  # признак в самом init (оверлей zator на сборке official), functions без признака
+  rm -f "$Z2/init.d/sysv/functions"
+  sed '2i ZAPRET2_FW_FAMILY_API=1' "$TMP/init.orig" > "$Z2/init.d/sysv/zapret2"; chmod +x "$Z2/init.d/sysv/zapret2"
+  reset; wipe iptables.mangle "$ZAPRET_RE"
+  run mangle iptables
+  need '^init: start-fw4$' 1 fw; need '^init: start-fw$' 0 fw; want 'iptables/mangle restore tries=1' fw
+  # признак 0 = поддержки нет
+  sed '2i ZAPRET2_FW_FAMILY_API=0' "$TMP/init.orig" > "$Z2/init.d/sysv/zapret2"; chmod +x "$Z2/init.d/sysv/zapret2"
+  reset; wipe iptables.mangle "$ZAPRET_RE"
+  run mangle iptables
+  need '^init: start-fw4$' 0 fw; need '^init: start-fw$' 1 fw
+  cp "$TMP/init.orig" "$Z2/init.d/sysv/zapret2"; chmod +x "$Z2/init.d/sysv/zapret2"
+
   # Журнал ограничен: после порога (на роутере 300) строк ротация одним mv.
   defaults; reset
   Z2R_HOOK_LOG_MAX=5

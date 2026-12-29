@@ -12,9 +12,24 @@ EXEDIR=$(dirname "$SCRIPT")
 ZAPRET_BASE=$(readlink -f "$EXEDIR/../..")
 . "$EXEDIR/functions"
 
+# Метки для z2r (docs/KEENETIC_HOOK_PLAN.md) :
+#   Z2R_INIT_API=1 — init самодостаточен для zator : bind-fix, модули ядра
+#   Keenetic, линейный contains, start-fw4/6. Нативный init форка несёт ту же
+#   метку, и тогда z2r его не заменяет. Здесь метка нужна обязательно : иначе
+#   на сборках official оверлей не отличить от нативного init и синхронизация
+#   зациклится. Номер растёт только вместе с релизом форка.
+#   ZAPRET2_FW_FAMILY_API=1 — init знает ZAPRET_FW_FAMILY и start-fw4/6 ;
+#   ndm-хук читает строку и восстанавливает одно семейство. На сборках
+#   official common/ipt.sh переменную не знает, и start-fw4 делает полный
+#   apply — это тот же результат, только без выигрыша.
+Z2R_INIT_API=1
+ZAPRET2_FW_FAMILY_API=1
+
 # z2r: оверрайды апстримных contains и run_daemon — см. AGENTS.md (High-Risk Areas).
+# Пустая подстрока — «не содержит», как у upstream (шаблон *""* всегда верен).
 contains()
 {
+	[ -n "$2" ] || return 1
 	case "$1" in
 		*"$2"*) return 0 ;;
 	esac
@@ -183,6 +198,19 @@ case "$1" in
 	start-fw|start_fw)
 		zapret_apply_firewall
 		;;
+
+	# z2r: apply одного семейства (ZAPRET_FW_FAMILY, common/ipt.sh форка) :
+	# ndm-хук восстанавливает только семейство, потерявшее правила
+	start-fw4|start_fw4)
+		ZAPRET_FW_FAMILY=4
+		zapret_apply_firewall
+		;;
+
+	start-fw6|start_fw6)
+		ZAPRET_FW_FAMILY=6
+		zapret_apply_firewall
+		;;
+
 	stop-fw|stop_fw)
 		zapret_unapply_firewall
 		;;

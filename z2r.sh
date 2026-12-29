@@ -1785,9 +1785,16 @@ install_zapret_reboot() {
 #Для Entware Keenetic + merlin
 entware_fixes() {
  if [ "$hardware" = "keenetic" ]; then
-  z2r_download_project_file "$ZAPRET2_ROOT/init.d/sysv/zapret2" "Entware/zapret" || return 1
-  chmod +x "$ZAPRET2_ROOT/init.d/sysv/zapret2"
-  echo "Права выданы $ZAPRET2_ROOT/init.d/sysv/zapret2"
+  # Нативный init форка с меткой Z2R_INIT_API самодостаточен для zator
+  # (bind-fix, модули ядра, start-fw4/6) — оверлей не ставим, иначе копия
+  # устаревает с каждым релизом форка. Official и старый форк метки не несут.
+  if type config_keenetic_init_native_ok >/dev/null 2>&1 && config_keenetic_init_native_ok "$ZAPRET2_ROOT/init.d/sysv/zapret2"; then
+    echo -e "${green}init Keenetic самодостаточен (Z2R_INIT_API), оверлей не требуется.${plain}"
+  else
+    z2r_download_project_file "$ZAPRET2_ROOT/init.d/sysv/zapret2" "Entware/zapret" || return 1
+    chmod +x "$ZAPRET2_ROOT/init.d/sysv/zapret2"
+    echo "Права выданы $ZAPRET2_ROOT/init.d/sysv/zapret2"
+  fi
   if [ -f /opt/etc/ndm/netfilter.d/000-zapret.sh ] \
      && grep -q 'zapret2' /opt/etc/ndm/netfilter.d/000-zapret.sh 2>/dev/null; then
     rm -fv /opt/etc/ndm/netfilter.d/000-zapret.sh

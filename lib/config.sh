@@ -42,12 +42,30 @@ z2r_detect_platform() {
   return 0
 }
 
+# Нативный init форка с меткой Z2R_INIT_API самодостаточен для zator (bind-fix,
+# модули ядра Keenetic, start-fw4/6) — его не трогаем, иначе каждая копия
+# оверлея устаревала бы с каждым релизом форка. Требуемый номер растёт только
+# вместе с релизом форка, который меняет init для zator. Сборки official и
+# старый форк метки не несут — туда ставится оверлей Entware/zapret, и оверлей
+# несёт ту же метку, иначе его не отличить от нативного init.
+Z2R_INIT_API_REQUIRED=1
+
+# 0 = родной init трогать не нужно (метка не ниже требуемой)
+config_keenetic_init_native_ok() {
+  local dest="${1:-${ZAPRET2_ROOT:-/opt/zapret2}/init.d/sysv/zapret2}" api
+  [ -f "$dest" ] || return 1
+  api="$(sed -n 's/^Z2R_INIT_API=//p' "$dest" | head -n 1)"
+  case "$api" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$api" -ge "${Z2R_INIT_API_REQUIRED:-1}" ]
+}
+
 config_keenetic_init_sync() {
   local src="${1:-${ZATOR_ROOT:-/opt/zator}/.deploy-payload/Entware/zapret}"
   local dest="${2:-${ZAPRET2_ROOT:-/opt/zapret2}/init.d/sysv/zapret2}"
   local tmp="${dest}.z2r.$$"
 
   [ -f "$src" ] || return 0
+  config_keenetic_init_native_ok "$dest" && return 0
   cmp -s "$src" "$dest" && [ -x "$dest" ] && return 0
   mkdir -p "${dest%/*}" || return 1
   cp -f "$src" "$tmp" || { rm -f "$tmp"; return 1; }
