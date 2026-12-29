@@ -485,9 +485,17 @@ EOF
   need '^init: start-fw$' 1 fw; need '^init: start-fw4$' 0 fw; need '^init: start-fw6$' 0 fw
   # один start-fw восстанавливает оба семейства : второе уже цело
   want 'ip6tables/mangle intact tries=0' fw
-  # признак в functions : каждому сломанному семейству — своя команда
+  # Признак читается из init, а не из functions : смешанное состояние (родной
+  # functions с признаком, init — старый оверлей без него) не даёт хуку звать
+  # подкоманду, которую init не знает.
   mkdir -p "$Z2/init.d/sysv"
   printf '#!/bin/sh\nZAPRET2_FW_FAMILY_API=1\n' > "$Z2/init.d/sysv/functions"
+  reset
+  wipe iptables.mangle "$ZAPRET_RE"; wipe ip6tables.mangle "$ZAPRET_RE"
+  run mangle ''
+  need '^init: start-fw4$' 0 fw; need '^init: start-fw6$' 0 fw; need '^init: start-fw$' 1 fw
+  # признак в самом init : каждому сломанному семейству — своя команда
+  sed '2i ZAPRET2_FW_FAMILY_API=1' "$TMP/init.orig" > "$Z2/init.d/sysv/zapret2"; chmod +x "$Z2/init.d/sysv/zapret2"
   reset
   wipe iptables.mangle "$ZAPRET_RE"; wipe ip6tables.mangle "$ZAPRET_RE"
   run mangle ''
@@ -497,9 +505,8 @@ EOF
   reset; wipe ip6tables.mangle "$ZAPRET_RE"
   run mangle ''
   need '^init: start-fw4$' 0 fw; need '^init: start-fw6$' 1 fw; want 'ip6tables/mangle restore tries=1' fw
-  # признак в самом init (оверлей zator на сборке official), functions без признака
+  # признак в init, functions без признака (оверлей zator на сборке official)
   rm -f "$Z2/init.d/sysv/functions"
-  sed '2i ZAPRET2_FW_FAMILY_API=1' "$TMP/init.orig" > "$Z2/init.d/sysv/zapret2"; chmod +x "$Z2/init.d/sysv/zapret2"
   reset; wipe iptables.mangle "$ZAPRET_RE"
   run mangle iptables
   need '^init: start-fw4$' 1 fw; need '^init: start-fw$' 0 fw; want 'iptables/mangle restore tries=1' fw

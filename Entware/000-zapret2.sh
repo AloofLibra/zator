@@ -69,23 +69,22 @@ _zh_mark_dec() {
 	return 0
 }
 
-# Признак поддержки start-fw4/6 : строка ZAPRET2_FW_FAMILY_API=1 в functions
-# или в самом init (оверлей zator). Читается встроенным read, без процессов,
-# и один раз за запуск. Сборки без признака остаются на start-fw.
+# Признак поддержки start-fw4/6 : строка ZAPRET2_FW_FAMILY_API=1 в САМОМ init
+# (нативном или оверлее zator). Читается встроенным read, без процессов, и
+# один раз за запуск. Сборки без признака остаются на start-fw. Читаем именно
+# init, а не functions : на Keenetic zator может подменить init оверлеем при
+# родном functions, и признак из чужого файла заставил бы хука звать подкоманду,
+# которую init не знает.
 _zh_fw_family_api() {
 	[ -z "${_zh_fwapi:-}" ] || return 0
 	_zh_fwapi=0
-	for _zh_f in "$_zh_base/init.d/sysv/functions" "$_zh_init"; do
-		[ -r "$_zh_f" ] || continue
-		while read -r _zh_l; do
-			case "$_zh_l" in
-				ZAPRET2_FW_FAMILY_API=*)
-					case "${_zh_l#ZAPRET2_FW_FAMILY_API=}" in ''|0|*[!0-9]*) ;; *) _zh_fwapi=1 ;; esac
-					;;
-			esac
-		done < "$_zh_f"
-		[ "$_zh_fwapi" = 0 ] || break
-	done
+	[ -r "$_zh_init" ] && while read -r _zh_l; do
+		case "$_zh_l" in
+			ZAPRET2_FW_FAMILY_API=*)
+				case "${_zh_l#ZAPRET2_FW_FAMILY_API=}" in ''|0|*[!0-9]*) ;; *) _zh_fwapi=1 ;; esac
+				;;
+		esac
+	done < "$_zh_init"
 	return 0
 }
 
