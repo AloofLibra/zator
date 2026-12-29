@@ -55,6 +55,15 @@ config_keenetic_init_sync() {
   mv -f "$tmp" "$dest" || { rm -f "$tmp"; return 1; }
 }
 
+# ndm-хук Keenetic обновляется тем же атомарным способом, что и init, но только
+# там, где уже установлен: на не-Keenetic хук не ставят, новую установку делает
+# entware_fixes. Путь переопределяется смоуками (Z2R_KEENETIC_HOOK).
+config_keenetic_hook_sync() {
+  local hook="${Z2R_KEENETIC_HOOK:-/opt/etc/ndm/netfilter.d/000-zapret2.sh}"
+  [ -f "$hook" ] || return 0
+  config_keenetic_init_sync "${1:-${ZATOR_ROOT:-/opt/zator}/.deploy-payload/Entware/000-zapret2.sh}" "$hook"
+}
+
 orch_scope_validate() {
   local scope="${1:-}" profile="${2:-}" proto="${3:-}" strategy="${4:-}" max custom_domain=0
   printf '%s' "$scope$profile$proto$strategy" | grep -q '[[:cntrl:]]' && { echo "Lock values must not contain tabs or newlines" >&2; return 1; }

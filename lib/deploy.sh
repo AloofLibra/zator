@@ -797,6 +797,13 @@ deploy_apply_config_default() {
     else
       echo -e "${yellow}init Keenetic не обновлён (в payload нет Entware/zapret), доедет при следующем обновлении из меню.${plain}"
     fi
+    # ndm-хук (Entware/000-zapret2.sh) едет тем же payload. Обновляется только
+    # уже установленный: на не-Keenetic хук не ставят. Сбой не блокирует
+    # применение конфига: на флеше остаётся прежний рабочий хук.
+    if [ -f "$DEPLOY_PAYLOAD_DIR/Entware/000-zapret2.sh" ] && type config_keenetic_hook_sync >/dev/null 2>&1; then
+      config_keenetic_hook_sync "$DEPLOY_PAYLOAD_DIR/Entware/000-zapret2.sh" || \
+        echo -e "${yellow}ndm-хук Keenetic не обновлён, доедет при следующем обновлении из меню.${plain}"
+    fi
   fi
   mkdir -p "$root"
   cp -f "$DEPLOY_PAYLOAD_DIR/config.default" "$root/config.default" || return 1

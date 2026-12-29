@@ -745,6 +745,18 @@ circular_runtime_update_from_repo() {
   z2r_download_project_file "$STRATEGY_LOCK_MANAGER_LUA" "lua/strategy-lock-manager.lua" || return 1
   z2r_download_project_file "$STRATEGY_VALIDATOR_WORKER" "lua/strategy-validator.sh" || return 1
   chmod +x "$STRATEGY_VALIDATOR_WORKER"
+  # ndm-хук Keenetic обновляем только уже установленный и атомарно, без записи
+  # на флеш при том же содержимом (z2r_download_project_file перезаписывает
+  # всегда): источник качаем в /tmp, заменяет config_keenetic_hook_sync.
+  if [ "${hardware:-}" = keenetic ] && type config_keenetic_hook_sync >/dev/null 2>&1 &&
+     [ -f "${Z2R_KEENETIC_HOOK:-/opt/etc/ndm/netfilter.d/000-zapret2.sh}" ]; then
+    local hook_src="/tmp/z2r-ndm-hook.$$.sh"
+    if ! z2r_download_project_file "$hook_src" "Entware/000-zapret2.sh" ||
+       ! config_keenetic_hook_sync "$hook_src"; then
+      echo -e "${yellow}ndm-хук Keenetic не обновлён, доедет при следующем обновлении из меню.${plain}" >&2
+    fi
+    rm -f "$hook_src"
+  fi
 }
 
 # client-scope-config.lua is a persistent generated state file. Download the
