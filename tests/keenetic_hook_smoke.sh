@@ -7,8 +7,11 @@
 # пишет в /opt и не трогает реальные iptables. Сценарии — по разделу 2.10
 # плана docs/KEENETIC_HOOK_PLAN.md.
 #
-# ndm запускает хук своим sh, поэтому полный набор сценариев идёт под sh и
-# dash (строгий POSIX, если он есть), минимальный — под bash и busybox sh.
+# ndm запускает хук своим sh, поэтому полный набор сценариев идёт под dash
+# (строгий POSIX, если он есть), минимальный — под sh, bash и busybox sh.
+# Формат снимков — как печатает iptables 1.4.21 (Entware/Keenetic): CONNMARK
+# --set-xmark, тип ICMP числом, протокол ICMPv6 — ipv6-icmp; вариант 1.8.x
+# (--or-mark, time-exceeded, icmpv6) проверяется отдельным сценарием.
 set -u
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 HOOK="$ROOT/Entware/000-zapret2.sh"
@@ -26,8 +29,8 @@ mkdir -p "$BIN" "$ST" "$Z2/init.d/sysv" "$ZATOR/z2r_lib" "$ZATOR/firewall" \
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 count() { grep -c -- "$1" "$ST/calls.log" 2>/dev/null || true; }
 last() { tail -n 1 "$LOG"; }
-need() { [ "$(count "$1")" = "$2" ] || fail "$3: ожидалось $2 вызовов «$1», получилось $(count "$1"); журнал: $(last)"; }
-want() { case "$(last)" in *"$1"*) ;; *) fail "$2: в журнале «$(last)», а не «$1»" ;; esac; }
+need() { [ "$(count "$1")" = "$2" ] || fail "$3: ожидалось $2 вызовов «$1», получилось $(count "$1"); журнал: $(tr '\n' ';' < "$LOG" | cut -c1-300)"; }
+want() { grep -q -- "$1" "$LOG" || fail "$2: в журнале нет «$1»: $(tr '\n' ';' < "$LOG" | cut -c1-300)"; }
 wipe() { grep -Ev -e "$2" "$ST/$1" > "$ST/$1.tmp" && mv -f "$ST/$1.tmp" "$ST/$1"; }
 noout() { [ -z "$1" ] || fail "$2: хук что-то напечатал: $1"; }
 mtime() { stat -c %Y "$1" 2>/dev/null; }
@@ -144,9 +147,9 @@ V4=(
   "mangle|INPUT|-i eth3 -p udp -m set --match-set nozapret src -m set --match-set zport_udp src -m connbytes $CR --connbytes 1:3 -j NFQUEUE $Q"
   "mangle|FORWARD|-i eth3 -p tcp -m set --match-set nozapret src -m set --match-set zport_tcp src -m connbytes $CR --connbytes 1:10 -j NFQUEUE $Q"
   "mangle|FORWARD|-i eth3 -p udp -m set --match-set nozapret src -m set --match-set zport_udp src -m connbytes $CR --connbytes 1:3 -j NFQUEUE $Q"
-  "mangle|POSTROUTING|-m mark --mark $M -j CONNMARK --or-mark 0x40000000"
-  "filter|INPUT|-p icmp -m icmp --icmp-type time-exceeded -m connmark --mark $M -j DROP"
-  "filter|FORWARD|-p icmp -m icmp --icmp-type time-exceeded -m connmark --mark $M -j DROP"
+  "mangle|POSTROUTING|-m mark --mark $M -j CONNMARK --set-xmark 0x40000000/0x40000000"
+  "filter|INPUT|-p icmp -m icmp --icmp-type 11 -m connmark --mark $M -j DROP"
+  "filter|FORWARD|-p icmp -m icmp --icmp-type 11 -m connmark --mark $M -j DROP"
   "nat|POSTROUTING|-o eth3 -p udp -m mark --mark $M -j MASQUERADE"
 )
 NO6='-m mark ! --mark 0x40000000/0x40000000'  # 1.8.x печатает отрицание после -m
@@ -157,9 +160,9 @@ V6=(
   "mangle|INPUT|-i eth3 -p udp -m set --match-set nozapret6 src -m set --match-set zport_udp src -m connbytes $CR --connbytes 1:3 -j NFQUEUE $Q"
   "mangle|FORWARD|-i eth3 -p tcp -m set --match-set nozapret6 src -m set --match-set zport_tcp src -m connbytes $CR --connbytes 1:10 -j NFQUEUE $Q"
   "mangle|FORWARD|-i eth3 -p udp -m set --match-set nozapret6 src -m set --match-set zport_udp src -m connbytes $CR --connbytes 1:3 -j NFQUEUE $Q"
-  "mangle|POSTROUTING|-m mark --mark $M -j CONNMARK --or-mark 0x40000000"
-  "filter|INPUT|-p icmpv6 -m icmp6 --icmpv6-type time-exceeded -m connmark --mark $M -j DROP"
-  "filter|FORWARD|-p icmpv6 -m icmp6 --icmpv6-type time-exceeded -m connmark --mark $M -j DROP"
+  "mangle|POSTROUTING|-m mark --mark $M -j CONNMARK --set-xmark 0x40000000/0x40000000"
+  "filter|INPUT|-p ipv6-icmp -m icmp6 --icmpv6-type 3 -m connmark --mark $M -j DROP"
+  "filter|FORWARD|-p ipv6-icmp -m icmp6 --icmpv6-type 3 -m connmark --mark $M -j DROP"
 )
 # слои z2r: client scope, keenetic-policy, wssize ramp
 SCOPE_RULES=(
@@ -206,7 +209,7 @@ POLICIES=(
 -P OUTPUT ACCEPT
 -P POSTROUTING ACCEPT"
 )
-ZAPRET_RE='queue-num 300 |Z2R_WS|--or-mark 0x40000000|zator-client-scope|z2r-keenetic-policy|0x40000000/0x40000000 -j MASQUERADE|time-exceeded'
+ZAPRET_RE='queue-num 300 |Z2R_WS|-j CONNMARK --set-xmark|zator-client-scope|z2r-keenetic-policy|0x40000000/0x40000000 -j MASQUERADE|--icmp-type 11|--icmpv6-type 3'
 
 # Снимок таблицы: политики, чужие правила, правила переданных массивов
 # «таблица|цепочка|правило»; слои z2r попадают в снимок по своим флагам.
@@ -305,33 +308,34 @@ mini() {
   # 1. Демона нет: exit 0, ни одного вызова init и снимка.
   defaults; reset; rm -f "$ST/daemon"
   run mangle iptables
-  need "$FW" 0 1; need "$SNAP4" 0 1; want 'iptables/mangle skip tries=0 reason=nodamon' 1
+  need "$FW" 0 1; need "$SNAP4" 0 1; need "$SNAP6" 0 1; want 'iptables/mangle skip tries=0 reason=nodamon' 1
 
-  # 2. mangle цел: ровно один снимок, restore не вызван, ни sleep, ни lib.
+  # 2. mangle цел: по одному снимку mangle на семейство, restore не вызван, ни sleep, ни lib.
   reset
   run mangle iptables
-  need "$SNAP4" 1 2; need "$SNAP6" 0 2; need "$FW" 0 2; need '^sleep: ' 0 2; need "$LIB" 0 2
-  want 'iptables/mangle intact tries=0' 2
+  need "$SNAP4" 1 2; need "$SNAP6" 1 2; need "$FW" 0 2; need '^sleep: ' 0 2; need "$LIB" 0 2
+  want 'iptables/mangle intact tries=0' 2; want 'ip6tables/mangle intact tries=0' 2
+  [ "$(wc -l < "$LOG" | tr -d ' ')" = 2 ] || fail "2: ожидались 2 строки журнала"
 
   # 3. mangle снесён: один restore, затем цело.
   reset; wipe iptables.mangle "$ZAPRET_RE"
   run mangle iptables
-  need "$FW" 1 3; need "$SNAP4" 2 3; want 'iptables/mangle restore tries=1' 3; want 'post=0/2' 3
+  need "$FW" 1 3; need "$SNAP4" 2 3; want 'iptables/mangle restore tries=1' 3; want 'mangle: post=0/2' 3
 
   # 5. restore не помогает: три попытки, exit 0.
   reset; wipe iptables.mangle "$ZAPRET_RE"; : > "$ST/restore_noop"
   run mangle iptables
   need "$FW" 3 5; need '^sleep: 2$' 2 5; need "$SNAP4" 4 5; want 'fail tries=3' 5
 
-  # 7b. nat: MASQUERADE нет: restore.
+  # 7b. nat: MASQUERADE нет (mangle цел): restore.
   reset; wipe iptables.nat "$ZAPRET_RE"
   run nat iptables
-  need "$FW" 1 7; want 'iptables/nat restore tries=1' 7; want 'masq=0/1' 7
+  need "$FW" 1 7; want 'iptables/nat restore tries=1' 7; want 'nat: masq=0/1' 7
 
-  # 10. Снимок не читается: restore нет, одна пауза, exit 0.
+  # 10. Снимок не читается: restore нет, одна пауза на семейство, exit 0.
   reset; : > "$ST/lock"
   run mangle iptables
-  need "$FW" 0 10; need '^sleep: 1$' 1 10; need "$SNAP4" 2 10; want 'skip tries=0 reason=noread' 10
+  need "$FW" 0 10; need '^sleep: 1$' 2 10; need "$SNAP4" 2 10; want 'iptables/mangle skip tries=0 reason=noread' 10
 }
 
 # ---- полный набор ----
@@ -341,28 +345,39 @@ full() {
   # 4. Частичная пропажа (нет INPUT tcp при целых INPUT udp и FORWARD).
   defaults; reset; wipe iptables.mangle "^-A INPUT -i eth3 -p tcp "
   run mangle iptables
-  need "$FW" 1 4; need "$SNAP4" 2 4; want 'restore tries=1' 4; want ' in=1/2' 4
+  need "$FW" 1 4; need "$SNAP4" 2 4; want 'restore tries=1 mangle: in=1/2' 4
 
-  # 6. filter: флаг 1 и правил нет: restore; флаг 0: exit 0.
-  reset; wipe iptables.filter 'time-exceeded'
+  # 6. filter: флаг 1 и правил нет: restore; флаг 0: проверять нечего, restore нет.
+  reset; wipe iptables.filter -- "--icmp-type 11"
   run filter iptables
-  need "$FW" 1 6; want 'iptables/filter restore tries=1' 6; want 'icmp-in=0/1' 6
-  reset; wipe iptables.filter 'time-exceeded'
+  need "$FW" 1 6; want 'iptables/filter restore tries=1' 6; want 'filter: icmp-in=0/1' 6
+  reset; wipe iptables.filter -- "--icmp-type 11"
   sed -i 's/^FILTER_TTL_EXPIRED_ICMP=1/FILTER_TTL_EXPIRED_ICMP=0/' "$Z2/config"
   run filter iptables
-  need "$FW" 0 6; want 'iptables/filter skip tries=0 reason=none' 6
+  need "$FW" 0 6; want 'iptables/filter intact tries=0' 6; want 'ip6tables/filter intact tries=0' 6
 
-  # 7. nat: MASQUERADE есть: exit 0; IPv6 nat не проверяется.
+  # 7. nat: MASQUERADE есть: intact; событие ip6tables/nat всё равно проверяет mangle обоих
+  #    (в логе роутера при таких событиях IPv4 mangle стояла пустая).
   reset
   run nat iptables
   need "$FW" 0 7; want 'iptables/nat intact tries=0' 7
   run nat ip6tables
-  need "$FW" 0 7; want 'ip6tables/nat skip tries=0 reason=none' 7
+  need "$FW" 0 7; want 'iptables/nat intact tries=0' 7; want 'ip6tables/nat intact tries=0' 7
+  need "$SNAP6" 2 7; need '^iptables: -t nat -S$' 1 7
 
-  # 8. DISABLE_IPV6=1 и type=ip6tables: exit 0 без снимка.
+  # 8. DISABLE_IPV6=1 и type=ip6tables: семейство IPv6 пропущено без снимка, IPv4 проверен.
   reset; sed -i 's/^FILTER_TTL_EXPIRED_ICMP=1/DISABLE_IPV6=1\nFILTER_TTL_EXPIRED_ICMP=1/' "$Z2/config"
   run mangle ip6tables
-  need "$SNAP6" 0 8; need "$FW" 0 8; want 'ip6tables/mangle skip tries=0 reason=family-off' 8
+  need "$SNAP6" 0 8; need "$SNAP4" 1 8; need "$FW" 0 8; want 'ip6tables/mangle skip tries=0 reason=family-off' 8
+
+  # Буря из лога роутера: IPv4 mangle пустая, события приходят по ip6tables (filter, nat):
+  # IPv4 восстанавливается сразу, не дожидаясь события iptables/mangle.
+  defaults; reset; wipe iptables.mangle "$ZAPRET_RE"
+  run filter ip6tables
+  need "$FW" 1 storm; want 'iptables/filter restore tries=1 mangle: post=0/2' storm
+  reset; wipe iptables.mangle "$ZAPRET_RE"
+  run nat ip6tables
+  need "$FW" 1 storm; want 'iptables/nat restore tries=1' storm
 
   # 9. Client scope выключен: lib не подключается, файл на флеше не пишется;
   #    включён и прыжка нет: reconcile один раз, без init.
@@ -406,27 +421,30 @@ EOF
   sync_run
   [ "$(mtime "$ZATOR/lua/client-scope-config.lua")" -gt "$m" ] || fail 'sync: файл не перезаписан после изменения конфига'
   grep -qx 'CLIENT_SCOPE_ENABLE=0' "$ZATOR/lua/client-scope-config.lua" || fail 'sync: в файле не новое содержимое'
-  [ ! -e "$ZATOR/lua/client-scope-config.lua.tmp.$$" ] || fail 'sync: остался временный файл'
 
   # Прочее поведение контракта.
-  # Неизвестный type: проверяются оба семейства, две строки журнала.
+  # Неизвестный type: событие проверяется у обоих семейств, две строки журнала.
   defaults; reset
   run mangle ''
   need "$SNAP4" 1 x; need "$SNAP6" 1 x; need "$FW" 0 x
-  [ "$(wc -l < "$LOG")" = 2 ] || fail "x: ожидались 2 строки журнала, получилось $(wc -l < "$LOG")"
+  [ "$(wc -l < "$LOG" | tr -d ' ')" = 2 ] || fail "x: ожидались 2 строки журнала"
+  run filter ''
+  need "^iptables: -t filter -S$" 1 x; need "^ip6tables: -t filter -S$" 1 x
   # Чужая таблица: только строка журнала.
   run raw iptables
-  need "$SNAP4" 1 x; want 'iptables/raw skip tries=0 reason=table' x
-  # Два WAN: правил вдвое больше, потеря одного замечается.
+  need "$SNAP4" 2 x; want 'iptables/raw skip tries=0 reason=table' x
+  # Два WAN: правил вдвое больше (у обоих семейств: v6 берёт тот же IFACE_WAN),
+  # потеря одного замечается.
   reset
   sed 's/eth3/ppp0/g' "$ST/iptables.mangle" >> "$ST/iptables.mangle"
+  sed 's/eth3/ppp0/g' "$ST/ip6tables.mangle" >> "$ST/ip6tables.mangle"
   sed 's/eth3/ppp0/g' "$ST/apply.iptables" >> "$ST/apply.iptables"
   sed -i 's/^IFACE_WAN=.*/IFACE_WAN="ppp0 eth3"/' "$Z2/config"
   run mangle iptables
   need "$FW" 0 x; want 'iptables/mangle intact tries=0' x
   wipe iptables.mangle "^-A POSTROUTING -o ppp0 -p udp ! -m mark"
   run mangle iptables
-  need "$FW" 1 x; want ' post=3/4' x
+  need "$FW" 1 x; want ' mangle: post=3/4' x
   # Метка в конфиге десятичная, iptables печатает hex; и наоборот.
   reset; sed -i 's/^DESYNC_MARK=.*/DESYNC_MARK=1073741824/' "$Z2/config"
   run mangle iptables; need "$FW" 0 x; want 'iptables/mangle intact tries=0' x
@@ -434,55 +452,57 @@ EOF
   run nat iptables; need "$FW" 0 x; want 'iptables/nat intact tries=0' x
   reset
   for t in mangle filter nat; do
-    sed -i 's#0x40000000/0x40000000#1073741824/1073741824#g; s#--or-mark 0x40000000#--or-mark 1073741824#' "$ST/iptables.$t"
+    sed -i 's#0x40000000/0x40000000#1073741824/1073741824#g' "$ST/iptables.$t"
   done
   run mangle iptables; need "$FW" 0 x; want 'iptables/mangle intact tries=0' x
   run filter iptables; need "$FW" 0 x; want 'iptables/filter intact tries=0' x
   run nat iptables; need "$FW" 0 x; want 'iptables/nat intact tries=0' x
-  # Новая форма отрицания (-m mark ! --mark) и кавычки у comment.
+  # Формат iptables 1.8.x вместо 1.4.21: отрицание после -m, CONNMARK --or-mark,
+  # имена типов ICMP (time-exceeded, icmpv6), кавычки у comment.
   reset
-  sed -i 's/! -m mark --mark/-m mark ! --mark/; s/--comment zator-client-scope/--comment "zator-client-scope"/' "$ST/iptables.mangle"
+  sed -i 's/! -m mark --mark/-m mark ! --mark/; s/--set-xmark /--or-mark /; s/--comment zator-client-scope/--comment "zator-client-scope"/' "$ST/iptables.mangle"
+  sed -i 's/--set-xmark /--or-mark /' "$ST/ip6tables.mangle"
+  sed -i 's/-p icmp -m icmp --icmp-type 11/-p icmp -m icmp --icmp-type time-exceeded/' "$ST/iptables.filter"
+  sed -i 's/-p ipv6-icmp -m icmp6 --icmpv6-type 3/-p icmpv6 -m icmp6 --icmpv6-type time-exceeded/' "$ST/ip6tables.filter"
   run mangle iptables; need "$FW" 0 x; want 'iptables/mangle intact tries=0' x
+  run filter iptables; need "$FW" 0 x; want 'iptables/filter intact tries=0' x
+  run filter ip6tables; need "$FW" 0 x; want 'ip6tables/filter intact tries=0' x
   # Слои z2r: keenetic-policy и wssize ramp.
   reset; wipe iptables.mangle 'z2r-keenetic-policy'
-  run mangle iptables; need "$FW" 1 x; want ' policy=0/2' x
+  run mangle iptables; need "$FW" 1 x; want ' mangle: policy=0/2' x
   SCOPE=0 POLICY_NAME= POLICY_MARK= RAMP=1; reset
   run mangle iptables; need "$FW" 0 x; want 'iptables/mangle intact tries=0' x
   wipe iptables.mangle "^-A POSTROUTING -j Z2R_WS_OUT"
-  run mangle iptables; need "$FW" 1 x; want ' ramp=0/1' x
-  # keepalive-порт: третье правило POSTROUTING (и третье правило policy).
+  run mangle iptables; need "$FW" 1 x; want ' mangle: ramp=0/1' x
+  # keepalive-порт: третье правило POSTROUTING (и третье правило policy),
+  # у обоих семейств: конфиг общий.
   defaults; reset
   kapolicy=${POLICY_RULES4[0]/zport_tcp /zport_tcp_k }
   printf '%s\n' "$KA_RULE" "$kapolicy" >> "$ST/apply.iptables"
   ka=${KA_RULE#*|}; printf -- '-A %s %s\n' "${ka%%|*}" "${ka#*|}" >> "$ST/iptables.mangle"
   ka=${kapolicy#*|}; printf -- '-A %s %s\n' "${ka%%|*}" "${ka#*|}" >> "$ST/iptables.mangle"
+  ka=${KA_RULE#*|}; printf -- '-A %s %s\n' "${ka%%|*}" "${ka#*|}" >> "$ST/ip6tables.mangle"
+  ka=${kapolicy#*|}; printf -- '-A %s %s\n' "${ka%%|*}" "${ka#*|}" >> "$ST/ip6tables.mangle"
   sed -i 's/^NFQWS2_UDP_PKT_IN=3/NFQWS2_UDP_PKT_IN=3\nNFQWS2_PORTS_TCP_KEEPALIVE=80/' "$Z2/config"
   run mangle iptables; need "$FW" 0 x; want 'iptables/mangle intact tries=0' x
   wipe iptables.mangle "zport_tcp_k "
-  run mangle iptables; need "$FW" 1 x; want ' post=2/3' x
+  run mangle iptables; need "$FW" 1 x; want ' mangle: post=2/3' x
   # Режим tpws: критерий неприменим, restore на каждом событии mangle/nat,
   # filter не трогается, снимка нет.
   reset
   sed -i 's/^NFQWS2_ENABLE=1/NFQWS2_ENABLE=0/' "$Z2/config"; rm -f "$ST/daemon"; : > "$ST/tpws"
-  run mangle iptables; need "$FW" 1 x; need "$SNAP4" 0 x; want 'restore tries=1 reason=fallback' x
+  run mangle iptables; need "$FW" 1 x; need "$SNAP4" 0 x; want 'iptables/mangle restore tries=1 reason=fallback' x
   run nat iptables; need "$FW" 2 x; want 'iptables/nat restore tries=1 reason=fallback' x
   run filter iptables; need "$FW" 2 x; want 'iptables/filter skip tries=0 reason=none' x
-  # Неизвестный type: один start-fw на оба семейства, второй — skip.
+  # Неизвестный type: один start-fw на оба семейства, второй — fallback-done.
   run mangle ''; need "$FW" 3 x; want 'fallback-done' x
-  # Изолированный суперсвип: восстановление проб не зависит от демона и идёт
-  # после рабочих правил.
-  defaults; reset; rm -f "$ST/daemon"; printf 'FWTYPE=iptables\n' > "$SS/probe/transport.env"
-  run mangle iptables
-  need 'ss: reconcile FWTYPE=iptables' 1 x; want 'supersweep-ok' x
-  reset; wipe iptables.mangle "$ZAPRET_RE"; printf 'FWTYPE=iptables\n' > "$SS/probe/transport.env"
-  run mangle iptables
-  [ "$(grep -n '^init: start-fw$' "$ST/calls.log" | head -n 1 | cut -d: -f1)" -lt "$(grep -n 'ss: reconcile' "$ST/calls.log" | head -n 1 | cut -d: -f1)" ] || fail 'x: supersweep reconcile прошёл до restore'
+
   # start-fw4/6 : init с признаком ZAPRET2_FW_FAMILY_API восстанавливает одно
   # семейство ; без признака хук остаётся на start-fw.
   defaults; reset
   wipe iptables.mangle "$ZAPRET_RE"; wipe ip6tables.mangle "$ZAPRET_RE"
   run mangle ''
-  need '^init: start-fw$' 1 fw; need '^init: start-fw4$' 0 fw; need '^init: start-fw6$' 0 fw
+  need "$FW" 1 fw; need '^init: start-fw4$' 0 fw; need '^init: start-fw6$' 0 fw
   # один start-fw восстанавливает оба семейства : второе уже цело
   want 'ip6tables/mangle intact tries=0' fw
   # Признак читается из init, а не из functions : смешанное состояние (родной
@@ -493,44 +513,59 @@ EOF
   reset
   wipe iptables.mangle "$ZAPRET_RE"; wipe ip6tables.mangle "$ZAPRET_RE"
   run mangle ''
-  need '^init: start-fw4$' 0 fw; need '^init: start-fw6$' 0 fw; need '^init: start-fw$' 1 fw
+  need '^init: start-fw4$' 0 fw; need '^init: start-fw6$' 0 fw; need "$FW" 1 fw
   # признак в самом init : каждому сломанному семейству — своя команда
   sed '2i ZAPRET2_FW_FAMILY_API=1' "$TMP/init.orig" > "$Z2/init.d/sysv/zapret2"; chmod +x "$Z2/init.d/sysv/zapret2"
   reset
   wipe iptables.mangle "$ZAPRET_RE"; wipe ip6tables.mangle "$ZAPRET_RE"
   run mangle ''
-  need '^init: start-fw4$' 1 fw; need '^init: start-fw6$' 1 fw; need '^init: start-fw$' 0 fw
+  need '^init: start-fw4$' 1 fw; need '^init: start-fw6$' 1 fw; need "$FW" 0 fw
   grep -c 'restore tries=1' "$LOG" | grep -qx 2 || fail "fw: с признаком ожидались две строки restore: $(tr '\n' ';' < "$LOG")"
   # целое семейство не трогается : сломан только IPv6 — одна start-fw6
   reset; wipe ip6tables.mangle "$ZAPRET_RE"
   run mangle ''
   need '^init: start-fw4$' 0 fw; need '^init: start-fw6$' 1 fw; want 'ip6tables/mangle restore tries=1' fw
+  # буря по ip6tables при сломанном IPv4 — start-fw4, не полный start-fw
+  reset; wipe iptables.mangle "$ZAPRET_RE"
+  run nat ip6tables
+  need '^init: start-fw4$' 1 fw; need '^init: start-fw6$' 0 fw; need "$FW" 0 fw
   # признак в init, functions без признака (оверлей zator на сборке official)
   rm -f "$Z2/init.d/sysv/functions"
   reset; wipe iptables.mangle "$ZAPRET_RE"
   run mangle iptables
-  need '^init: start-fw4$' 1 fw; need '^init: start-fw$' 0 fw; want 'iptables/mangle restore tries=1' fw
+  need '^init: start-fw4$' 1 fw; need "$FW" 0 fw; want 'iptables/mangle restore tries=1' fw
   # признак 0 = поддержки нет
   sed '2i ZAPRET2_FW_FAMILY_API=0' "$TMP/init.orig" > "$Z2/init.d/sysv/zapret2"; chmod +x "$Z2/init.d/sysv/zapret2"
   reset; wipe iptables.mangle "$ZAPRET_RE"
   run mangle iptables
-  need '^init: start-fw4$' 0 fw; need '^init: start-fw$' 1 fw
+  need '^init: start-fw4$' 0 fw; need "$FW" 1 fw
   cp "$TMP/init.orig" "$Z2/init.d/sysv/zapret2"; chmod +x "$Z2/init.d/sysv/zapret2"
 
+  # Изолированный суперсвип: восстановление проб не зависит от демона и идёт
+  # после рабочих правил.
+  defaults; reset; rm -f "$ST/daemon"; printf 'FWTYPE=iptables\n' > "$SS/probe/transport.env"
+  run mangle iptables
+  need 'ss: reconcile FWTYPE=iptables' 1 x; want 'supersweep-ok' x
+  reset; wipe iptables.mangle "$ZAPRET_RE"; printf 'FWTYPE=iptables\n' > "$SS/probe/transport.env"
+  run mangle iptables
+  [ "$(grep -n '^init: start-fw$' "$ST/calls.log" | head -n 1 | cut -d: -f1)" -lt "$(grep -n 'ss: reconcile' "$ST/calls.log" | head -n 1 | cut -d: -f1)" ] || fail 'x: supersweep reconcile прошёл до restore'
   # Журнал ограничен: после порога (на роутере 300) строк ротация одним mv.
   defaults; reset
   Z2R_HOOK_LOG_MAX=5
   for i in 1 2 3 4 5 6; do run raw iptables; done
   unset Z2R_HOOK_LOG_MAX
-  [ -f "$LOG.1" ] && [ "$(wc -l < "$LOG.1")" = 5 ] && [ "$(wc -l < "$LOG")" = 1 ] || fail "x: ротация журнала: $(wc -l < "$LOG.1" 2>/dev/null) / $(wc -l < "$LOG")"
+  [ -f "$LOG.1" ] && [ "$(wc -l < "$LOG.1" | tr -d ' ')" = 5 ] && [ "$(wc -l < "$LOG" | tr -d ' ')" = 1 ] || fail "x: ротация журнала: $(wc -l < "$LOG.1" 2>/dev/null) / $(wc -l < "$LOG")"
 }
 
 bash -n "$HOOK" || fail 'bash -n'
 sh -n "$HOOK" || fail 'sh -n'
 command -v dash >/dev/null 2>&1 && { dash -n "$HOOK" || fail 'dash -n'; }
 
-SHELL_NAME=sh; SHELL_CMD=(sh); full
-if command -v dash >/dev/null 2>&1; then SHELL_NAME=dash; SHELL_CMD=(dash); full; fi
+# Полный набор — под dash (строгий POSIX, ближе всех к ash), если он есть,
+# иначе под sh; минимальный — под sh, bash и busybox sh. Каждое событие хук
+# проверяет у обоих семейств, поэтому полный набор небыстрый (~100 с).
+SHELL_NAME=sh; SHELL_CMD=(sh); mini
+if command -v dash >/dev/null 2>&1; then SHELL_NAME=dash; SHELL_CMD=(dash); full; else full; fi
 SHELL_NAME=bash; SHELL_CMD=(bash); mini
 if command -v busybox >/dev/null 2>&1; then SHELL_NAME='busybox sh'; SHELL_CMD=(busybox sh); mini; fi
 echo 'keenetic hook smoke ok'

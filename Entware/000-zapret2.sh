@@ -9,17 +9,24 @@
 # (WireGuard, MagiTrickle, mawg). Теперь хук сначала проверяет и восстанавливает
 # только недостающее через start-fw (одно apply, идемпотентен), никогда unapply.
 #
+# Что проверять. ndm сносит БОЛЬШЕ, чем таблица события : в логе боевого
+# роутера при событиях ip6tables/filter и ip6tables/nat таблица IPv4 mangle
+# стояла пустая по 15-46 секунд, а события iptables/mangle приходили позже.
+# Поэтому на каждое событие проверяется mangle ОБОИХ семейств (там живёт
+# обход), а таблица события (nat, filter) — дополнительно для своего семейства.
+#
 # Двойная защита : нет демона — хук ничего не делает; демон есть и правила
-# целы — ничего не делает (два процесса на семейство : pidof и снимок
-# таблицы); правила сломаны — восстанавливает, проверяет, при неудаче
-# повторяет, всего до трёх попыток.
+# целы — ничего не делает (pidof и по снимку на таблицу); правила сломаны —
+# восстанавливает семейство целиком, проверяет, при неудаче повторяет, всего
+# до трёх попыток.
 #
 # Контракт : POSIX sh (ndm запускает хук своим sh, bash нет); ничего не пишет
 # на флеш; всегда exit 0 — хук не имеет права ронять ndm. ndm передаёт таблицу
 # и семейство в переменных : table (mangle|nat|filter, прочие игнорируются),
-# type (iptables|ip6tables; пусто или незнакомо — проверяются оба).
-# Журнал : одна строка на событие в /tmp/z2r-hook.log (RAM), хвост показывает
-# п.666. Смоук : tests/keenetic_hook_smoke.sh.
+# type (iptables|ip6tables; пусто или незнакомо — таблица события проверяется
+# у обоих).
+# Журнал : строка на семейство и событие в /tmp/z2r-hook.log (RAM), хвост
+# показывает п.666. Смоук : tests/keenetic_hook_smoke.sh.
 
 PATH="${Z2R_HOOK_PATH:+$Z2R_HOOK_PATH:}/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
@@ -123,22 +130,21 @@ _zh_scope_reconcile() {
 	) >> "$_zh_log.restore" 2>&1
 }
 
-# Снимок семейства : один сабшелл проверяет демона, читает конфиг (дефолты —
-# как в init.d/sysv/functions), печатает заголовок @@ключ=значение с ожидаемыми
-# числами и подменяется (exec) снимком таблицы. Итог два процесса : pidof и
-# iptables. @@nodamon=1 = zapret2 остановлен, хуку нечего делать. Строк таблицы
-# нет или ненулевой статус = прочесть не удалось (занят xtables-lock).
+# Снимок таблицы : один сабшелл читает конфиг (дефолты — как в
+# init.d/sysv/functions), печатает заголовок @@ключ=значение с ожидаемыми
+# числами и подменяется (exec) снимком таблицы — один процесс на снимок.
+# Строк таблицы нет или ненулевой статус = прочесть не удалось (занят
+# xtables-lock). Демона проверяет вызывающий, один раз на событие.
+# $1 - 4|6, $2 - iptables|ip6tables, $3 - таблица
 _zh_capture() {
-	# $1 - 4|6, $2 - iptables|ip6tables
 	_zh_snap=
 	_zh_rc=0
 	_zh_snap=$(
-		pidof nfqws2 >/dev/null 2>&1 || pidof tpws2 >/dev/null 2>&1 || { echo '@@nodamon=1'; exit 0; }
-		echo '@@nodamon=0'
 		. "$_zh_cfg" >/dev/null 2>&1
 		set +e
 		_zh_fam=$1
 		_zh_bin=$2
+		_zh_tab=$3
 		# критерий неприменим : tpws (правила в nat, не NFQUEUE), nftables,
 		# битый номер очереди — тогда restore на каждом событии mangle/nat
 		_zh_app=1
@@ -210,8 +216,8 @@ _zh_capture() {
 		# проверять нечего : маскарад только IPv4, ICMP-правила filter — только
 		# при FILTER_TTL_EXPIRED_ICMP=1 и разбираемой метке; снимок не делается
 		_zh_none=0
-		case "$_zh_table:$_zh_fam" in nat:6) _zh_none=1 ;; esac
-		if [ "$_zh_table" = filter ]; then
+		case "$_zh_tab:$_zh_fam" in nat:6) _zh_none=1 ;; esac
+		if [ "$_zh_tab" = filter ]; then
 			[ "${FILTER_TTL_EXPIRED_ICMP:-0}" = 1 ] && [ -n "$_zh_mkd" ] || _zh_none=1
 		fi
 		echo "@@app=$_zh_app"
@@ -232,7 +238,7 @@ _zh_capture() {
 		# конфиг мог поменять PATH — возвращаем свой, iptables ищется по имени
 		PATH=$_zh_path
 		export PATH
-		exec "$_zh_bin" -t "$_zh_table" -S 2>/dev/null
+		exec "$_zh_bin" -t "$_zh_tab" -S 2>/dev/null
 	) || _zh_rc=$?
 }
 
@@ -241,12 +247,13 @@ _zh_capture() {
 # процессов. Чужие NFQUEUE не мешают : считается только zapret2 по его QNUM.
 # Правил должно быть НЕ МЕНЬШЕ ожидаемого : custom.d может добавить свои
 # NFQUEUE на ту же очередь, а пропавшее штатное правило счётчик всегда
-# уменьшает. Результат : _zh_why — чего не хватает init'у (пусто = цело),
-# _zh_scp=1 — потерян прыжок client scope, _zh_none=1 — проверять нечего.
+# уменьшает. Формат — как печатает iptables 1.4.21 (Entware) и 1.8.x :
+# CONNMARK печатается --set-xmark, ICMP — числом, протокол ICMPv6 — ipv6-icmp.
+# Результат : _zh_why — чего не хватает init'у (пусто = цело), _zh_scp=1 —
+# потерян прыжок client scope, _zh_none=1 — проверять нечего.
+# $1 - 4|6, $2 - таблица
 _zh_eval() {
-	# $1 - 4|6
 	_zh_have=0
-	_zh_nodamon=0
 	_zh_app=0
 	_zh_off=0
 	_zh_none=1
@@ -273,7 +280,6 @@ _zh_eval() {
 		esac
 		_zh_l=${_zh_l#@@}
 		case "$_zh_l" in
-			nodamon=*) _zh_nodamon=${_zh_l#*=} ;;
 			app=*) _zh_app=${_zh_l#*=} ;;
 			off=*) _zh_off=${_zh_l#*=} ;;
 			none=*) _zh_none=${_zh_l#*=} ;;
@@ -292,7 +298,7 @@ _zh_eval() {
 	done
 	# ожидания служебных правил и слоёв z2r для этого семейства и таблицы
 	_zh_mk=0
-	if [ -n "$_zh_mkd" ] && [ "$_zh_mkd" != - ]; then _zh_mk=1; fi
+	[ "$_zh_mkd" = - ] || [ -z "$_zh_mkd" ] || _zh_mk=1
 	_zh_xcm=0
 	_zh_xpol=0
 	_zh_xws=0
@@ -300,7 +306,7 @@ _zh_eval() {
 	_zh_xdi=0
 	_zh_xdf=0
 	_zh_xmasq=0
-	case "$_zh_table" in
+	case "$2" in
 		mangle)
 			[ "$_zh_icmp" = 1 ] && [ "$_zh_mk" = 1 ] && _zh_xcm=1
 			[ "$_zh_policy" = 1 ] && _zh_xpol=$_zh_xpost
@@ -318,16 +324,20 @@ _zh_eval() {
 	esac
 	if [ "$_zh_have" = 1 ] && [ "$_zh_rc" = 0 ]; then
 		# метка в трёх написаниях (см. _zh_capture)
-		_zh_pcm1="*-m mark --mark $_zh_mkh/$_zh_mkh -j CONNMARK --or-mark *"
-		_zh_pcm2="*-m mark --mark $_zh_mkd/$_zh_mkd -j CONNMARK --or-mark *"
-		_zh_pcm3="*-m mark --mark $_zh_mkr/$_zh_mkr -j CONNMARK --or-mark *"
+		_zh_pcm1="*-m mark --mark $_zh_mkh/$_zh_mkh -j CONNMARK *"
+		_zh_pcm2="*-m mark --mark $_zh_mkd/$_zh_mkd -j CONNMARK *"
+		_zh_pcm3="*-m mark --mark $_zh_mkr/$_zh_mkr -j CONNMARK *"
 		_zh_pmq1="*-m mark --mark $_zh_mkh/$_zh_mkh -j MASQUERADE"
 		_zh_pmq2="*-m mark --mark $_zh_mkd/$_zh_mkd -j MASQUERADE"
 		_zh_pmq3="*-m mark --mark $_zh_mkr/$_zh_mkr -j MASQUERADE"
-		if [ "$1" = 6 ]; then _zh_pr=icmpv6; else _zh_pr=icmp; fi
-		_zh_pdr1="*-p $_zh_pr *-m connmark --mark $_zh_mkh/$_zh_mkh -j DROP"
-		_zh_pdr2="*-p $_zh_pr *-m connmark --mark $_zh_mkd/$_zh_mkd -j DROP"
-		_zh_pdr3="*-p $_zh_pr *-m connmark --mark $_zh_mkr/$_zh_mkr -j DROP"
+		# 1.8.x печатает icmpv6, 1.4.21 — ipv6-icmp
+		if [ "$1" = 6 ]; then _zh_pr1=ipv6-icmp; _zh_pr2=icmpv6; else _zh_pr1=icmp; _zh_pr2=icmp; fi
+		_zh_pdr1="*-p $_zh_pr1 *-m connmark --mark $_zh_mkh/$_zh_mkh -j DROP"
+		_zh_pdr2="*-p $_zh_pr1 *-m connmark --mark $_zh_mkd/$_zh_mkd -j DROP"
+		_zh_pdr3="*-p $_zh_pr1 *-m connmark --mark $_zh_mkr/$_zh_mkr -j DROP"
+		_zh_pds1="*-p $_zh_pr2 *-m connmark --mark $_zh_mkh/$_zh_mkh -j DROP"
+		_zh_pds2="*-p $_zh_pr2 *-m connmark --mark $_zh_mkd/$_zh_mkd -j DROP"
+		_zh_pds3="*-p $_zh_pr2 *-m connmark --mark $_zh_mkr/$_zh_mkr -j DROP"
 		_zh_post=0
 		_zh_in=0
 		_zh_fwd=0
@@ -356,14 +366,14 @@ _zh_eval() {
 					case "$_zh_l" in
 						*"--queue-num $_zh_q "*) _zh_in=$((_zh_in + 1)) ;;
 						'-A INPUT -j Z2R_WS_IN') _zh_wsi=1 ;;
-						$_zh_pdr1|$_zh_pdr2|$_zh_pdr3) _zh_di=1 ;;
+						$_zh_pdr1|$_zh_pdr2|$_zh_pdr3|$_zh_pds1|$_zh_pds2|$_zh_pds3) _zh_di=1 ;;
 					esac
 					;;
 				'-A FORWARD '*)
 					case "$_zh_l" in
 						*"--queue-num $_zh_q "*) _zh_fwd=$((_zh_fwd + 1)) ;;
 						'-A FORWARD -j Z2R_WS_IN') _zh_wsf=1 ;;
-						$_zh_pdr1|$_zh_pdr2|$_zh_pdr3) _zh_df=1 ;;
+						$_zh_pdr1|$_zh_pdr2|$_zh_pdr3|$_zh_pds1|$_zh_pds2|$_zh_pds3) _zh_df=1 ;;
 					esac
 					;;
 				'-A POSTROUTING '*)
@@ -383,7 +393,7 @@ _zh_eval() {
 					;;
 			esac
 		done
-		case "$_zh_table" in
+		case "$2" in
 			mangle)
 				[ "$_zh_post" -ge "$_zh_xpost" ] || _zh_why="$_zh_why post=$_zh_post/$_zh_xpost"
 				[ "$_zh_in" -ge "$_zh_xin" ] || _zh_why="$_zh_why in=$_zh_in/$_zh_xin"
@@ -412,59 +422,86 @@ _zh_eval() {
 	return 0
 }
 
-# Одно семейство : проверить, при поломке восстановить и проверить снова,
+# Одно семейство, список таблиц (mangle всегда первым) : проверить каждую, при
+# поломке в любой — восстановить семейство целиком и проверить все снова,
 # всего до трёх попыток; закончить строкой журнала. Вызывающий делает exit 0.
+# $1 - 4|6, $2 - iptables|ip6tables, далее — таблицы
 _zh_family() {
-	# $1 - 4|6, $2 - iptables|ip6tables
+	_zh_fam=$1
+	_zh_name=$2
+	shift 2
 	_zh_verdict=skip
 	_zh_tries=0
 	_zh_rd=0
 	_zh_why0=
 	_zh_detail=
+	_zh_fallback=0
 	while :; do
-		_zh_capture "$1" "$2"
-		_zh_eval "$1"
-		[ "$_zh_nodamon" = 0 ] || { _zh_detail=reason=nodamon; break; }
-		[ "$_zh_off" = 0 ] || { _zh_detail=reason=family-off; break; }
-		if [ "$_zh_app" = 0 ]; then
+		_zh_all=
+		_zh_bad=0
+		_zh_std=0
+		_zh_scp=0
+		_zh_noread=0
+		_zh_stop=
+		for _zh_tab in "$@"; do
+			_zh_capture "$_zh_fam" "$_zh_name" "$_zh_tab"
+			_zh_eval "$_zh_fam" "$_zh_tab"
+			[ "$_zh_off" = 0 ] || { _zh_stop=family-off; break; }
 			# критерий неприменим : restore на каждом событии, как прежде, но
 			# без unapply; filter в этом режиме не трогаем
-			if [ "$_zh_table" = filter ]; then _zh_detail=reason=none; break; fi
-			# при неизвестном type start-fw и так применяется к обоим семействам
-			if [ "$_zh_fbdone" = 1 ]; then _zh_detail=reason=fallback-done; break; fi
-			_zh_fbdone=1
-			_zh_restore
-			_zh_verdict=restore
-			_zh_tries=1
-			_zh_detail=reason=fallback
+			if [ "$_zh_app" = 0 ]; then
+				[ "$_zh_table" = filter ] || _zh_fallback=1
+				_zh_stop=none
+				break
+			fi
+			[ "$_zh_none" = 0 ] || continue
+			if [ "$_zh_have" = 0 ]; then
+				# занятый xtables-lock : снимка нет
+				_zh_noread=1
+				continue
+			fi
+			[ -z "$_zh_why" ] || { _zh_bad=1; _zh_std=1; _zh_all="$_zh_all${_zh_all:+ }$_zh_tab:$_zh_why"; }
+			[ "$_zh_scp" = 0 ] || _zh_bad=1
+		done
+		if [ "$_zh_fallback" = 1 ]; then
+			# start-fw применяется к обоим семействам сразу : одно на событие
+			if [ "$_zh_fbdone" = 0 ]; then
+				_zh_fbdone=1
+				_zh_restore
+				_zh_verdict=restore
+				_zh_tries=1
+				_zh_detail=reason=fallback
+			else
+				_zh_detail=reason=fallback-done
+			fi
 			break
 		fi
-		[ "$_zh_none" = 0 ] || { _zh_detail=reason=none; break; }
-		if [ "$_zh_have" = 0 ]; then
-			# занятый xtables-lock : одна повторная попытка через секунду, дальше
-			# следующие события проверят снова
-			if [ "$_zh_rd" = 0 ]; then _zh_rd=1; sleep 1; continue; fi
-			_zh_detail=reason=noread
-			break
-		fi
-		if [ -z "$_zh_why" ] && [ "$_zh_scp" = 0 ]; then
+		[ -z "$_zh_stop" ] || { _zh_detail=reason=$_zh_stop; break; }
+		if [ "$_zh_bad" = 0 ]; then
+			if [ "$_zh_noread" = 1 ]; then
+				# одна повторная попытка через секунду, дальше следующие события
+				if [ "$_zh_rd" = 0 ]; then _zh_rd=1; sleep 1; continue; fi
+				_zh_detail=reason=noread
+				break
+			fi
 			if [ "$_zh_tries" = 0 ]; then _zh_verdict=intact; else _zh_verdict=restore; fi
 			_zh_detail=$_zh_why0
 			break
 		fi
 		if [ -z "$_zh_why0" ]; then
-			_zh_why0=$_zh_why
+			_zh_why0=$_zh_all
 			[ "$_zh_scp" = 0 ] || _zh_why0="$_zh_why0${_zh_why0:+ }scope=0/1"
 		fi
-		if [ "$_zh_tries" -ge 3 ]; then _zh_verdict=fail; _zh_detail="$_zh_why0; last:$_zh_why"; break; fi
+		if [ "$_zh_tries" -ge 3 ]; then _zh_verdict=fail; _zh_detail="$_zh_why0; last:$_zh_all"; break; fi
 		[ "$_zh_tries" = 0 ] || sleep 2
 		_zh_tries=$((_zh_tries + 1))
-		[ -z "$_zh_why" ] || _zh_restore "$1"
+		# потерян только прыжок client scope — init не нужен, достаточно reconcile
+		[ "$_zh_std" = 0 ] || _zh_restore "$_zh_fam"
 		[ "$_zh_scp" = 0 ] || _zh_scope_reconcile
 	done
 	_zh_extra=
-	if [ -n "$_zh_type" ] && [ "$_zh_type" != "$2" ]; then _zh_extra=" ndm_type=$_zh_type"; fi
-	_zh_journal "$2/${_zh_table:--} $_zh_verdict tries=$_zh_tries${_zh_detail:+ $_zh_detail}$_zh_extra"
+	if [ -n "$_zh_type" ] && [ "$_zh_type" != "$_zh_name" ]; then _zh_extra=" ndm_type=$_zh_type"; fi
+	_zh_journal "$_zh_name/${_zh_table:--} $_zh_verdict tries=$_zh_tries${_zh_detail:+ $_zh_detail}$_zh_extra"
 	return 0
 }
 
@@ -476,37 +513,47 @@ case "$_zh_table" in
 	*) _zh_journal "${_zh_type:--}/${_zh_table:--} skip tries=0 reason=table"; exit 0 ;;
 esac
 
+_zh_fbdone=0
 if [ ! -f "$_zh_init" ]; then
 	_zh_journal "${_zh_type:--}/$_zh_table skip tries=0 reason=noinit"
+elif ! pidof nfqws2 >/dev/null 2>&1 && ! pidof tpws2 >/dev/null 2>&1; then
+	# zapret2 остановлен : хуку нечего восстанавливать
+	_zh_journal "${_zh_type:--}/$_zh_table skip tries=0 reason=nodamon"
 else
-	case "$_zh_type" in
-		iptables) _zh_fams=4 ;;
-		ip6tables) _zh_fams=6 ;;
-		*) _zh_fams='4 6' ;;
+	# Таблицы события : mangle обоих семейств всегда (ndm сносит больше, чем
+	# таблица события), nat — IPv4, filter — своего семейства (обоих при
+	# неизвестном type).
+	_zh_t4=mangle
+	_zh_t6=mangle
+	case "$_zh_table" in
+		nat)
+			case "${_zh_type:-}" in ''|iptables) _zh_t4="mangle nat" ;; esac
+			;;
+		filter)
+			case "${_zh_type:-}" in ''|iptables) _zh_t4="mangle filter" ;; esac
+			case "${_zh_type:-}" in ''|ip6tables) _zh_t6="mangle filter" ;; esac
+			;;
 	esac
-	_zh_fbdone=0
-	for _zh_fam in $_zh_fams; do
-		if [ "$_zh_fam" = 6 ]; then _zh_name=ip6tables; else _zh_name=iptables; fi
-		_zh_family "$_zh_fam" "$_zh_name"
-	done
+	_zh_family 4 iptables $_zh_t4
+	_zh_family 6 ip6tables $_zh_t6
 
 	# Изолированный суперсвип : правила проб выметаются пересборкой; пока жив
 	# фоновый прогон (transport.env на месте), восстанавливаем их — после
 	# рабочих правил : start-fw вставляет NFQUEUE в голову цепей и ломает
 	# порядок «проба раньше очереди», reconcile его чинит. Ветка не зависит
 	# от рабочего демона.
-	_zh_ssenv=${Z2R_SUPERSWEEP_DIR:-/tmp/z2r-supersweep}/probe/transport.env
-	if [ -f "$_zh_ssenv" ] && [ -r "$_zh_root/z2r_lib/supersweep_transport.sh" ]; then
-		(
-			. "$_zh_ssenv" 2>/dev/null || exit 1
-			. "$_zh_root/z2r_lib/supersweep_transport.sh" 2>/dev/null || exit 1
-			supersweep_transport_reconcile
-		) >> /tmp/z2r-supersweep-hook.log 2>&1
-		_zh_rc=$?
-		_zh_ssv=supersweep-ok
-		[ "$_zh_rc" = 0 ] || _zh_ssv=supersweep-fail
-		_zh_journal "${_zh_type:--}/$_zh_table $_zh_ssv tries=0"
-	fi
+fi
+_zh_ssenv=${Z2R_SUPERSWEEP_DIR:-/tmp/z2r-supersweep}/probe/transport.env
+if [ -f "$_zh_ssenv" ] && [ -r "$_zh_root/z2r_lib/supersweep_transport.sh" ]; then
+	(
+		. "$_zh_ssenv" 2>/dev/null || exit 1
+		. "$_zh_root/z2r_lib/supersweep_transport.sh" 2>/dev/null || exit 1
+		supersweep_transport_reconcile
+	) >> /tmp/z2r-supersweep-hook.log 2>&1
+	_zh_rc=$?
+	_zh_ssv=supersweep-ok
+	[ "$_zh_rc" = 0 ] || _zh_ssv=supersweep-fail
+	_zh_journal "${_zh_type:--}/$_zh_table $_zh_ssv tries=0"
 fi
 
 exit 0
