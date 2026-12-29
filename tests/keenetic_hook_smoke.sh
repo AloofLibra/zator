@@ -564,8 +564,17 @@ command -v dash >/dev/null 2>&1 && { dash -n "$HOOK" || fail 'dash -n'; }
 # Полный набор — под dash (строгий POSIX, ближе всех к ash), если он есть,
 # иначе под sh; минимальный — под sh, bash и busybox sh. Каждое событие хук
 # проверяет у обоих семейств, поэтому полный набор небыстрый (~100 с).
-SHELL_NAME=sh; SHELL_CMD=(sh); mini
-if command -v dash >/dev/null 2>&1; then SHELL_NAME=dash; SHELL_CMD=(dash); full; else full; fi
-SHELL_NAME=bash; SHELL_CMD=(bash); mini
-if command -v busybox >/dev/null 2>&1; then SHELL_NAME='busybox sh'; SHELL_CMD=(busybox sh); mini; fi
+# Z2R_HOOK_SMOKE=mini : только минимальный набор под sh (и busybox sh, если sh
+# не он сам) — для запуска на самом роутере, где полный набор долог.
+if [ "${Z2R_HOOK_SMOKE:-}" = mini ]; then
+  SHELL_NAME=sh; SHELL_CMD=(sh); mini
+  if command -v busybox >/dev/null 2>&1 && ! sh -c '[ -n "$BB_ASH_VERSION" ]'; then
+    SHELL_NAME='busybox sh'; SHELL_CMD=(busybox sh); mini
+  fi
+else
+  SHELL_NAME=sh; SHELL_CMD=(sh); mini
+  if command -v dash >/dev/null 2>&1; then SHELL_NAME=dash; SHELL_CMD=(dash); full; else full; fi
+  SHELL_NAME=bash; SHELL_CMD=(bash); mini
+  if command -v busybox >/dev/null 2>&1; then SHELL_NAME='busybox sh'; SHELL_CMD=(busybox sh); mini; fi
+fi
 echo 'keenetic hook smoke ok'
