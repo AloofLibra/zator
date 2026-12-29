@@ -2574,6 +2574,15 @@ z2r_show_error_journal() {
     echo ""
     echo -e "${yellow}Источник: $ZATOR_ROOT/z2r_lib/zapret2-watchdog.log, последние 15 событий. Если пусто — watchdog не установлен или ещё ничего не ловил.${plain}"
   fi
+  # Журнал ndm-хука (только Keenetic): что хук делал на пересборках firewall.
+  # Лог в RAM, после ребута чист.
+  if [ "${hardware:-}" = keenetic ] && [ -s /tmp/z2r-hook.log ]; then
+    echo ""
+    echo "--- Журнал ndm-хука (пересборки firewall) ---"
+    tail -20 /tmp/z2r-hook.log
+    echo ""
+    echo -e "${yellow}Источник: /tmp/z2r-hook.log, последние 20 событий. intact — правила целы, restore — восстановлены, fail — не восстановились за три попытки, skip — нечего делать (нет демона, чужая таблица). Вывод последнего start-fw: /tmp/z2r-hook.log.restore${plain}"
+  fi
 }
 
 # Самоперезапуск меню после обновления файлов zator (просьба владельца): bash
