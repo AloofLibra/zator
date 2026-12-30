@@ -264,7 +264,7 @@ z2r_media_api() {
         esac
         set -- "$@" -H 'Origin: https://www.youtube.com' -H 'Referer: https://www.youtube.com/'
     fi
-    _z2r_media_curl "${output%/*}" 262144 "$output" -q "${Z2R_MEDIA_FAMILY:--4}" --noproxy '*' --proto '=https' -s --connect-timeout 5 --max-time 15 \
+    _z2r_media_curl "${output%/*}" 262144 "$output" -q "${Z2R_MEDIA_FAMILY:--4}" --noproxy '*' --proto '=https' -s -k --connect-timeout 5 --max-time 15 \
         --max-filesize 262144 -A "$(z2r_media_ua)" \
         -H 'Content-Type: application/json' -H 'X-Goog-Api-Format-Version: 2' \
         --data-binary "@$request" -w '%{http_code}' "$url" "$@" 2>/dev/null
@@ -942,7 +942,10 @@ z2r_media_probe() (
             reader=$!
         fi
         # Один curl = новое TCP/TLS-соединение. stderr не должен раскрывать URL.
-        curl -q "${Z2R_MEDIA_FAMILY:--4}" --noproxy '*' --proto '=https' --http1.1 -s \
+        # -k: на Keenetic у Entware-curl скомпилированный путь CA (/etc/ssl/certs)
+        # не существует — без него все https-пробы падали в 000 ещё до
+        # handshake; netcheck делает так же (политика проекта для роутеров).
+        curl -q -k "${Z2R_MEDIA_FAMILY:--4}" --noproxy '*' --proto '=https' --http1.1 -s \
             --config "$config" -A "$(z2r_media_ua)" "$@" \
             --range "$offset-$end" --max-filesize "$count" --limit-rate 2M \
             --connect-timeout 5 --max-time 15 --speed-limit 1024 --speed-time 10 \
