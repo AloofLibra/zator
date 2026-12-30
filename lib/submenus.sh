@@ -3678,8 +3678,9 @@ cookies_youtube_install() (
   cf=$(z2r_media_cookies_file)
   echo -e "${yellow}Куки — полный доступ к аккаунту. Используйте отдельный Google-аккаунт;${plain}"
   echo -e "${yellow}чужие куки не вставляйте, значения никому не показывайте.${plain}"
-  echo 'Вставьте строку Cookie (одной строкой) или содержимое cookies.txt.'
-  echo 'Завершение ввода — пустая строка (Enter).'
+  echo 'Вставьте СТРОКУ ЗАГОЛОВКА COOKIE целиком — длинную строку из пар'
+  echo 'вида "SID=g...; HSID=...; SAPISID=...; __Secure-1PSID=..." (через "; "),'
+  echo 'или содержимое файла cookies.txt. Завершение ввода — пустая строка (Enter).'
   body=""
   while IFS= read -r line; do
     [ -n "$line" ] || break
@@ -3696,6 +3697,18 @@ cookies_youtube_install() (
     header)   names=$(tr ';,' '\n\n' < "$tmpf" | sed 's/^[[:space:]]*//;s/^Cookie: //;s/[[:space:]].*$//;s/=.*$//' | grep -E '^[A-Za-z0-9_.-]{1,64}$' | sort -u | head -n 14 | tr '\n' ' ') ;;
     *)        names="" ;;
   esac
+  if [ -z "$names" ]; then
+    echo ''
+    echo -e "${red}В вставке не найдено ни одной пары имя=значение — записывать нечего.${plain}"
+    echo 'Ожидалась строка заголовка Cookie ЦЕЛИКОМ: длинная строка из пар вида'
+    echo '"SID=...; HSID=...; SAPISID=...; __Secure-1PSID=...", разделённых "; ".'
+    echo 'Похоже, вставлен другой текст (например, только значение одной куки).'
+    echo 'Как взять: youtube.com -> F12 -> Network -> обновить страницу (F5) ->'
+    echo 'кликнуть любой запрос к youtube.com -> Headers -> Request Headers ->'
+    echo 'скопировать значение строки "Cookie:" целиком (всё после "Cookie: ").'
+    echo 'Подробно — пункт 2 этого меню.'
+    return 0
+  fi
   echo ''
   echo -e "Формат: ${plain}${st%% *}${plain}; SAPISID: $([ "${st#* }" = 1 ] && echo -e "${green}найден${plain}" || echo -e "${yellow}не найден${plain} — заголовка авторизации не будет")"
   echo -e "Имена кук (только имена, значения не показываются): ${plain}${names:-нет}${plain}"
