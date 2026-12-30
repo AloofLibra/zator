@@ -738,10 +738,10 @@ EOF
     done
     # Срез именно ПОСЛЕДНЕЙ (verify) ступени при начавшихся байтах: базовые
     # куски прошли, транспорт жив — канальный лимит размера одного ответа,
-    # а не мёртвая стратегия. Жёлтый, не красный (перебор получает warn и
-    # может выбрать лучшую по скорости; красный — network_error и срез
-    # базовых ступеней).
-    if [ "$plan_i" = "$plan_n" ] && [ "$state" = FAIL ] \
+    # а не мёртвая стратегия (срез базы — incomplete_transfer, тоже WARN,
+    # но с другой причиной: там режет ТСПУ/шейпер на объёме). Переклейка
+    # теперь с WARN: базовый срез сам стал жёлтым (решение владельца).
+    if [ "$plan_i" = "$plan_n" ] && [ "$state" = WARN ] \
        && [ "$reason" = incomplete_transfer ] && [ "${bytes:-0}" -gt 0 ]; then
         row="WARN|verify_cut|$rc|$code|$bytes|$tcp|$tls|$ttfb|$total|$speed"
     fi
@@ -752,6 +752,18 @@ _z2r_media_fam_tag() {
     case "${Z2R_MEDIA_FAMILY:--4}" in
         -6) printf ' (IPv6)' ;;
         *) printf '' ;;
+    esac
+}
+
+# Человекочитаемая причина media-пробы для строк проверки. Токены
+# (incomplete_transfer и т.д.) остаются в машиночитаемых местах.
+z2r_media_reason_ru() {
+    case "$1" in
+        incomplete_transfer) printf '%s' 'поток оборван до конца диапазона (206 получен — канал тормозит/режет на объёмах)' ;;
+        verify_cut) printf '%s' 'срез verify-ступени (лимит размера одного ответа)' ;;
+        media_range) printf '%s' 'диапазон загружен целиком' ;;
+        network_error) printf '%s' 'соединение не установлено' ;;
+        *) printf '%s' "$1" ;;
     esac
 }
 # Серия последовательных кусков видеопотока для оценки стабильности канала:
@@ -820,7 +832,7 @@ $row
 EOF
             if [ "$output_mode" = print ]; then
                 case "$state" in OK) color=${green:-} ;; FAIL) color=${red:-} ;; *) color=${yellow:-} ;; esac
-                printf '%bTLS 1.%s%s: %s; HTTP %s, %s, %s (%s)%b\n' "$color" "${version#1}" "$(_z2r_media_fam_tag)" "$state" "$code" "$(ui_bytes_human "$bytes")" "$(ui_seconds_human "$total")" "$reason" "${plain:-}"
+                printf '%bTLS 1.%s%s: %s; HTTP %s, %s, %s (%s)%b\n' "$color" "${version#1}" "$(_z2r_media_fam_tag)" "$state" "$code" "$(ui_bytes_human "$bytes")" "$(ui_seconds_human "$total")" "$(z2r_media_reason_ru "$reason")" "${plain:-}"
             fi
             # HTTP 206 сам по себе не означает успешную передачу.
             if [ "$state" = OK ]; then selected="0|206|HTTP/1.1|$total|"; else selected="56|000|HTTP/1.1|$total|"; fi
@@ -872,12 +884,12 @@ EOF
     done
     if [ "$output_mode" = print ]; then
         case "$token" in ok) color=${green:-} ;; fail) color=${red:-} ;; *) color=${yellow:-} ;; esac
-        printf '%bMedia %s%s: %s; %s за %s%b\n' "$color" "$label" "$(_z2r_media_fam_tag)" "$reason" "$(ui_bytes_human "$bytes")" "$(ui_seconds_human "$total")" "${plain:-}"
+        printf '%bMedia %s%s: %s; %s за %s%b\n' "$color" "$label" "$(_z2r_media_fam_tag)" "$(z2r_media_reason_ru "$reason")" "$(ui_bytes_human "$bytes")" "$(ui_seconds_human "$total")" "${plain:-}"
     else
         printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
             "$v12" "$v13" "$dl" \
             "${v12_6:-skip}" "${v13_6:-skip}" "${dl_6:-skip}" \
-            "$token|Media $label: $reason; $bytes байт за $total с" \
+            "$token|Media $label: $(z2r_media_reason_ru "$reason"); $bytes байт за $total с" \
             "family|$fam_last"
     fi
 }
@@ -998,8 +1010,14 @@ z2r_media_probe() (
             206)
                 if [ "$rc" = 0 ] && [ "$headers" = valid ] && [ "$bytes" = "$count" ]; then
                     state=OK; reason=media_range
-                elif [ "$headers" = valid ]; then
-                    case "$rc" in 0|18|23|28|56) state=FAIL; reason=incomplete_transfer ;; esac
+                elif [ "$headers" = valid ] && [ "${bytes:-0}" -gt 0 ]; then
+                    # 206 получен и данные пошли, но диапазон не донёсся: канал
+                    # жив, стратегия несёт трафик, объём режется/тормозит.
+                    # Жёлтый (как verify_cut), не красный — по решению владельца:
+                    # пользователь должен видеть частичный успех, а не плоский
+                    # FAIL. Зелёным это всё равно не становится: объём не
+                    # подтверждён, авто-победитель профиля 2 не применяется.
+                    case "$rc" in 0|18|23|28|56) state=WARN; reason=incomplete_transfer ;; esac
                 fi ;;
             000)
                 reason=network_error

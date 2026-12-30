@@ -117,11 +117,13 @@ printf 'url = "https://rr3---sn-stab.example.googlevideo.com/videoplayback?expir
 ' > "$MD/audio.curl"
 row="$(z2r_media_check t1)"
 case "$row" in WARN\|verify_cut\|*) ;; *) fail "4a: verify-срез не WARN: $row" ;; esac
-# срез БАЗОВОЙ (video) ступени остаётся красным
+# срез БАЗОВОЙ (video) ступени с начавшимися байтами тоже жёлтый (решение
+# владельца 30.12: 206+данные = частичный успех, пользователь должен видеть
+# «канал жив, объём режется», а не плоский FAIL)
 : > "$STAB_SEQ"; : > "$STAB_LOG"
 export STAB_PLAN="ok cut"
 row="$(z2r_media_check t2)"
-case "$row" in FAIL\|incomplete_transfer\|*) ;; *) fail "4a2: срез базовой должен остаться FAIL: $row" ;; esac
+case "$row" in WARN\|incomplete_transfer\|*) ;; *) fail "4a2: срез базовой должен быть WARN|incomplete_transfer: $row" ;; esac
 unset Z2R_MEDIA_DIR Z2R_MEDIA_READY Z2R_MEDIA_AUDIO_BYTES Z2R_MEDIA_VIDEO_BYTES Z2R_MEDIA_VERIFY_BYTES
 
 # --- 5. статическая проводка ------------------------------------------------------
