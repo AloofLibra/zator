@@ -53,6 +53,33 @@ z2r_media_status() {
     printf '%s\n' "$1" > "$2/status"
 }
 
+# Человекочитаемый вердикт состояния резолвера (bare state из status).
+z2r_media_state_hint() {
+    case "$1" in
+        auth_required) printf '%s' 'YouTube требует авторизацию: бот-проверка вашего IP (LOGIN_REQUIRED). Стратегии тут не при чём — API не выдал ссылки, медиазагрузка не подтверждена' ;;
+        po_token_required) printf '%s' 'YouTube требует PO-токен для этого клиента — API не выдал ссылки' ;;
+        rate_limited) printf '%s' 'YouTube ограничил частоту запросов (429) — повторите позже' ;;
+        innertube_denied) printf '%s' 'YouTube отказал API-запросу (403) — IP или клиент под фильтром' ;;
+        network_error) printf '%s' 'YouTube API не отвечает (сеть/DNS)' ;;
+        *) printf '%s' "Media UNKNOWN ($1)" ;;
+    esac
+}
+
+# Причина из player.json (playabilityStatus.reason) — различает бот-проверку
+# («sign in to confirm you're not a bot») и возрастное видео («confirm your
+# age»). Отдельный файл status.reason: media-status суперсвипа читается awk'ом
+# по первому слову, причина туда не попадает.
+z2r_media_reason() {
+    local dir="$1" r="" parser
+    parser=$(z2r_media_parser) || return 0
+    case "$parser" in
+        jq) r=$(jq -er '.playabilityStatus.reason | select(type=="string")' "$dir/player.json" 2>/dev/null) ;;
+        jsonfilter) r=$(jsonfilter -q -i "$dir/player.json" -e '@.playabilityStatus.reason' 2>/dev/null) ;;
+        *) return 0 ;;
+    esac
+    printf '%s' "$r" | tr -d '\n\r\t|' | cut -c1-160
+}
+
 # jsonfilter штатно доступен в OpenWrt; jq нужен только при его отсутствии.
 z2r_media_parser() {
     if command -v jsonfilter >/dev/null 2>&1; then printf 'jsonfilter\n'
@@ -153,6 +180,49 @@ z2r_media_api() {
     set --
     if [ "${Z2R_SUPERSWEEP_ISOLATED:-0}" = 1 ] && [ -n "${Z2R_TLS_LOCAL_PORTS:-}" ]; then
         set -- "$@" --local-port "$Z2R_TLS_LOCAL_PORTS"
+    fi
+    # Куки YouTube (Netscape cookies.txt или строка заголовка Cookie) поднимают
+    # запрос до «залогиненного»: бот-гейт (LOGIN_REQUIRED/auth_required)
+    # пропускает такие заметно чаще — штатный обход, тот же механизм, что
+    # cookies-from-browser у yt-dlp. SAPISIDHASH — как у youtube-dl:
+    # Authorization: SAPISIDHASH <unixtime>_<sha1hex> от строки
+    # "<unixtime> <SAPISID> https://www.youtube.com"; без sha1sum остаётся
+    # голый Cookie-заголовок. Файл НЕ входит в z2r_backup_state_files.
+    local cf="${Z2R_MEDIA_COOKIES:-${ZATOR_ROOT:-/opt/zator}/extra_strats/cache/yt_cookies.txt}"
+    if [ -s "$cf" ]; then
+        local sid ts h first cmode
+        # Формат: Netscape cookies.txt (строки с табами, '#'-комментарии) →
+        # curl -b файл; строка заголовка Cookie (копипаста из браузера,
+        # возможен префикс "Cookie:") → curl -H. Смешивать нельзя: curl -b
+        # со строкой вместо файла шлёт мусорный заголовок.
+        cmode=hdr; first=""
+        while IFS= read -r first; do
+            first=${first%$'\r'}
+            case "$first" in ''|\#*) continue ;; esac
+            case "$first" in *$'\t'*) cmode=file ;; esac
+            break
+        done < "$cf"
+        sid=$(awk -F'\t' '$6=="SAPISID" || $6=="__Secure-1PAPISID" || $6=="__Secure-3PAPISID" {sub(/\r$/,"",$7); print $7; exit}' "$cf" 2>/dev/null)
+        case "$sid" in ''|*[!a-zA-Z0-9_-]*)
+            sid=$(sed -n 's/^.*[^A-Za-z0-9_-]SAPISID=\([A-Za-z0-9_-]*\).*$/\1/p; s/^SAPISID=\([A-Za-z0-9_-]*\).*$/\1/p' "$cf" 2>/dev/null | head -n 1) ;;
+        esac
+        case "$sid" in ''|*[!a-zA-Z0-9_-]*) sid="" ;; esac
+        if [ -n "$sid" ]; then
+            ts=$(date +%s)
+            h=$(printf '%s %s %s' "$ts" "$sid" 'https://www.youtube.com' | sha1sum 2>/dev/null | cut -d' ' -f1)
+            case "$h" in ''|*[!0-9a-f]*) h="" ;; esac
+            [ -z "$h" ] || set -- "$@" -H "Authorization: SAPISIDHASH ${ts}_${h}"
+        fi
+        if [ "$cmode" = file ]; then
+            set -- "$@" -b "$cf"
+        else
+            first=${first#Cookie: }; first=${first#cookie: }
+            case "$first" in *=*) ;; *) first="" ;; esac
+            # не-ASCII/непечатаемое в строке кук — выбрасываем строку целиком
+            [ -z "$(printf '%s' "$first" | tr -d '\40-\176')" ] || first=""
+            [ -z "$first" ] || set -- "$@" -H "Cookie: $first"
+        fi
+        set -- "$@" -H 'Origin: https://www.youtube.com' -H 'Referer: https://www.youtube.com/'
     fi
     _z2r_media_curl "${output%/*}" 262144 "$output" -q "${Z2R_MEDIA_FAMILY:--4}" --noproxy '*' --proto '=https' -s --connect-timeout 5 --max-time 15 \
         --max-filesize 262144 -A "$(z2r_media_ua)" \
@@ -468,6 +538,12 @@ z2r_media_resolve() (
         z2r_media_status "$code" "$dir"; return 1
     fi
     z2r_media_select "$dir/player.json" "$id" "$cpn" "$dir" "$parser" || return 1
+    z2r_media_reason "$dir" > "$dir/status.reason" 2>/dev/null || :
+    if [ "${Z2R_MEDIA_DEBUG:-0}" = 1 ]; then
+        mkdir -p /tmp/z2r-media-debug 2>/dev/null
+        cp "$dir/player.json" "/tmp/z2r-media-debug/player-${id}-$(date +%Y%m%d-%H%M%S).json" 2>/dev/null
+        echo "Googlevideo debug: player.json сохранён в /tmp/z2r-media-debug/" >&2
+    fi
     rm -f "$dir/request.json" "$dir/visitor.json" "$dir/player-request.json" "$dir/player.json" "$dir/visitor.fields"
 )
 
@@ -517,7 +593,15 @@ z2r_media_prepare() {
             printf 'Видеопоток для проверок: itag %s, %s\n' "${_itag:-?}" "$(ui_bitrate_human "${_rate:-0}")" >&2
         fi
     else
-        echo "Googlevideo: Media UNKNOWN ($status). Плюшевый TLS/CDN-тест; медиазагрузка не подтверждена, победитель профиля 2 автоматически не применяется." >&2
+        local zreason=""
+        [ -n "$status" ] || status=resolver_error
+        [ -s "$Z2R_MEDIA_DIR/status.reason" ] && { IFS= read -r zreason < "$Z2R_MEDIA_DIR/status.reason"; }
+        echo "Googlevideo: $(z2r_media_state_hint "${status%%|*}")." >&2
+        [ -z "$zreason" ] || echo "Googlevideo reason: $zreason" >&2
+        echo "Медиазагрузка не подтверждена, победитель профиля 2 автоматически не применяется." >&2
+        if [ "${status%%|*}" = auth_required ]; then
+            echo "Обход: куки YouTube в ${Z2R_MEDIA_COOKIES:-${ZATOR_ROOT:-/opt/zator}/extra_strats/cache/yt_cookies.txt} (Netscape cookies.txt или строка Cookie из браузера, chmod 600, в бэкапы не попадает), затем повторить; либо другое видео/позже." >&2
+        fi
     fi
     return 0
 }
@@ -537,8 +621,15 @@ z2r_media_check_manual() (
         z2r_media_prepare || return 1
     fi
     if [ "$Z2R_MEDIA_READY" != 1 ]; then
-        IFS= read -r reason < "$Z2R_MEDIA_DIR/status" || reason=resolver_error
-        printf '%bGooglevideo Media UNKNOWN: %s%b\n' "${yellow:-}" "$reason" "${plain:-}"
+        local rstatus="" rreason=""
+        IFS= read -r rstatus < "$Z2R_MEDIA_DIR/status" || rstatus=resolver_error
+        rstatus=${rstatus%%|*}; [ -n "$rstatus" ] || rstatus=resolver_error
+        [ -s "$Z2R_MEDIA_DIR/status.reason" ] && { IFS= read -r rreason < "$Z2R_MEDIA_DIR/status.reason"; }
+        printf '%bGooglevideo: %s%b\n' "${yellow:-}" "$(z2r_media_state_hint "$rstatus")" "${plain:-}"
+        [ -z "$rreason" ] || printf '%b  reason: %s%b\n' "${yellow:-}" "$rreason" "${plain:-}"
+        [ "$rstatus" = auth_required ] || return 1
+        printf '%b  обход: куки YouTube -> %s (Netscape cookies.txt или строка Cookie из браузера, chmod 600), повторить%b\n' \
+            "${yellow:-}" "${Z2R_MEDIA_COOKIES:-${ZATOR_ROOT:-/opt/zator}/extra_strats/cache/yt_cookies.txt}" "${plain:-}"
         return 1
     fi
     echo 'Googlevideo: реальная загрузка аудио/видео по TCP (QUIC не проверяется).'
