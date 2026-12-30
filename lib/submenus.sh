@@ -3674,7 +3674,7 @@ cookies_youtube_help() {
 }
 
 cookies_youtube_install() (
-  local cf tmpf body line st names
+  local cf tmpf body line st names firstline
   cf=$(z2r_media_cookies_file)
   echo -e "${yellow}Куки — полный доступ к аккаунту. Используйте отдельный Google-аккаунт;${plain}"
   echo -e "${yellow}чужие куки не вставляйте, значения никому не показывайте.${plain}"
@@ -3687,6 +3687,29 @@ cookies_youtube_install() (
     body+="${line%$'\r'}"$'\n'
   done
   case "$body" in "") echo 'Пусто — отмена.'; return 0 ;; esac
+  # Терминал/источник может разбить длинную вставку на несколько строк:
+  # Cookie-заголовок семантически одна строка — склеиваем всё обратно, иначе
+  # хвост кук молча терялся (парсер header-режима читает только первую строку).
+  # Netscape-файл (табы в первой строке) многострочный — не трогаем. Если
+  # разрыв упал не на границу пары («; ») — предупреждаем: склейка могла
+  # склеить два токена, итог покажет авто-проверка.
+  firstline=${body%%$'\n'*}
+  case "$firstline" in
+    *$'\t'*) ;;
+    *)
+      case "$body" in
+        *$'\n'*)
+          wrapwarn=""
+          while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            case "$line" in *";"|*"; ") ;; *) wrapwarn=1 ;; esac
+          done <<< "${body%$'\n'}"
+          body=$(printf '%s' "$body" | tr -d '\n\r'); body+=$'\n'
+          [ -z "$wrapwarn" ] || echo -e "${yellow}Вставка пришла в несколько строк и не все разрывы упали на границу пары («; ») — строка склеена; если после этого SAPISID не сработает, скопируйте Cookie целиком одним куском.${plain}"
+          ;;
+        esac
+      ;;
+  esac
   umask 077
   tmpf=$(mktemp 2>/dev/null) || return 0
   trap 'rm -f "$tmpf" 2>/dev/null' EXIT
@@ -3711,19 +3734,21 @@ cookies_youtube_install() (
   fi
   echo ''
   echo -e "Формат: ${plain}${st%% *}${plain}; SAPISID: $([ "${st#* }" = 1 ] && echo -e "${green}найден${plain}" || echo -e "${yellow}не найден${plain} — заголовка авторизации не будет")"
-  echo -e "Имена кук (только имена, значения не показываются): ${plain}${names:-нет}${plain}"
-  read -re -p "Записать в $(z2r_media_cookies_file)? (y/N) " yn
+  echo -e "Имена кук (первые 14, только имена, значения не показываются): ${plain}${names:-нет}${plain}"
+  read -re -p "Записать и сразу проверить? (Enter = да, n = нет) " yn
   case "$yn" in
-    y|Y|д|Д)
+    n|N|н|Н) echo 'Отменено.' ;;
+    *)
       mkdir -p "${cf%/*}" 2>/dev/null
       if mv -f "$tmpf" "$cf" && chmod 600 "$cf"; then
         echo -e "${green}Куки записаны: ${cf}${plain}"
         tmpf=""
+        echo ''
+        cookies_youtube_check
       else
         echo -e "${red}Не удалось записать файл.${plain}"
       fi
       ;;
-    *) echo 'Отменено.' ;;
   esac
 )
 
