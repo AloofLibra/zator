@@ -146,7 +146,15 @@ do_start()
         if insmod /lib/modules/$(uname -r)/xt_multiport.ko &> /dev/null; then
 			echo "xt_multiport.ko loaded"
         else
-			echo -e "\033[0;31mCannot find xt_multiport.ko kernel module, this make some problems. Or not.\033[0m"
+			# стандартный конфиг собирает порт-сеты в ipset и multiport не
+			# использует : на него могут ссылаться только скрипты custom.d
+			# (примеры 50-discord-media, 40-webserver, 50-nfqws-ipset).
+			# в прошивке KeeneticOS модуля нет (едет с компонентом ОС
+			# «Модули ядра для Netfilter»), поэтому молчим, пока custom.d
+			# реально не ссылается на multiport
+			if [ -d "$EXEDIR/init.d/custom.d" ] && grep -qrs multiport "$EXEDIR/init.d/custom.d" 2>/dev/null; then
+				echo -e "\033[0;31mCannot find xt_multiport.ko kernel module, this make some problems. Or not.\033[0m"
+			fi
         fi
 	fi
      
