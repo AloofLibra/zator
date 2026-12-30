@@ -3757,7 +3757,7 @@ cookies_youtube_delete() {
 cookies_youtube_submenu() {
   local choice
   while true; do
-    echo -e "${cyan}--- Куки YouTube (авторизация медиа-проверок) ---${plain}"
+    echo -e "${cyan}--- YouTube-куки для медиа-проверок (обход бот-проверки) ---${plain}"
     cookies_youtube_print_state
     echo -e "${Fcyan}1.${yellow} Установить/заменить куки (вставить из браузера)"
     echo -e "${Fcyan}2.${yellow} Как получить куки и что важно знать (инструкция)"
