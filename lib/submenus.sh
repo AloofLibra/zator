@@ -1719,6 +1719,19 @@ tls_blob_submenu() {
 
   while true; do
     sni_pool_cache_reset
+    sni_pool_cache_warm
+    local sni_item=$((2 + ${#profiles[@]}))
+    local sni_pool_item=$((sni_item + 1)) mode_item=$((sni_item + 2))
+    local size_item=$((sni_item + 3)) vers_item=$((sni_item + 4))
+    local blobs_item=$((sni_item + 5))
+    if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then
+      tui_select "Блобы, клоны и SNI профилей" "$(_tls_blob_submenu_draw)" '' "${ans:-}" '' '' '' "0 $sni_item $sni_pool_item $mode_item $size_item $vers_item $blobs_item" || TUI_ANSWER=0
+      ans=$TUI_ANSWER
+    else
+      clear -x
+      _tls_blob_submenu_draw
+      read -re -p "Ваш выбор: " ans || ans=""
+    fi
     case "$ans" in
       "0"|"")
         return
