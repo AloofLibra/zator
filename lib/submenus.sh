@@ -3680,12 +3680,24 @@ cookies_youtube_install() (
   echo -e "${yellow}чужие куки не вставляйте, значения никому не показывайте.${plain}"
   echo 'Вставьте СТРОКУ ЗАГОЛОВКА COOKIE целиком — длинную строку из пар'
   echo 'вида "SID=g...; HSID=...; SAPISID=...; __Secure-1PSID=..." (через "; "),'
-  echo 'или содержимое файла cookies.txt. Завершение ввода — пустая строка (Enter).'
+  echo 'или содержимое файла cookies.txt, затем нажмите Enter (один раз).'
+  # Первый read блокирующий (ждём вставку). Дальше дренируем входной буфер:
+  # read -t 0 забирает только УЖЕ готовые строки — весь кусок вставки —
+  # и ни секунды не ждёт. Финальный read завершает последнюю строку без
+  # перевода строки (копия из DevTools его не несёт) или просто подтверждает
+  # пустым Enter: итого вставка + один Enter.
   body=""
-  while IFS= read -r line; do
-    [ -n "$line" ] || break
+  line=""
+  IFS= read -r line || true
+  case "$line" in "") echo 'Пусто — отмена.'; return 0 ;; esac
+  body+="${line%$'\r'}"$'\n'
+  while read -t 0 -r line; do
+    case "$line" in "") break ;; esac
     body+="${line%$'\r'}"$'\n'
   done
+  line=""
+  IFS= read -re -p "Enter — продолжить: " line || true
+  case "$line" in "") ;; *) body+="${line%$'\r'}"$'\n' ;; esac
   case "$body" in "") echo 'Пусто — отмена.'; return 0 ;; esac
   # Терминал/источник может разбить длинную вставку на несколько строк:
   # Cookie-заголовок семантически одна строка — склеиваем всё обратно, иначе
