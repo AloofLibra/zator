@@ -230,6 +230,8 @@ def installed_menu(root, *, cols=80, rows=24, locale='C.UTF-8', benchmark=None, 
                ZATOR_ROOT=str(zator), ZAPRET2_ROOT=str(zapret), ORCH_DIR=str(orch),
                Z2R_SUPERSWEEP_DIR=str(root / 'no-active-sweep'), Z2R_SUPERSWEEP_ARCHIVE_DIR=str(report),
                Z2R_PROFILE_STATE_FILE=str(root / 'no-profile-lock'))
+    if benchmark:
+        env['Z2R_NEW_YEAR_SHOWN'] = '1'
     argv = ['bash', 'z2r.sh', '--tui']
     if launcher:
         env.update(Z2R_INSTALL_DIR=str(root), Z2R_BIN_PATH=str(bin_dir / 'z2r'))
@@ -253,7 +255,12 @@ def installed_menu(root, *, cols=80, rows=24, locale='C.UTF-8', benchmark=None, 
                 assert proc.wait(timeout=3) == 0
             return
         first = screen(master, 3)
-        assert ENTER in first and 'Главное меню'.encode() in first, first[-1000:]
+        assert ENTER in first, first[-1000:]
+        if 'Enter — в главное меню'.encode() in first:
+            assert 'Главное меню'.encode() not in first
+            os.write(master, b'\r')
+            first = screen(master, 1)
+        assert 'Главное меню'.encode() in first, first[-1000:]
         if launcher:
             assert 'Город/провайдер: Не определён'.encode() in first
             os.write(master, b'q')

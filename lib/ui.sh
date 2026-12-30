@@ -47,6 +47,142 @@ pause_enter() {
   read -re -p "Enter для продолжения" _ || true
 }
 
+# Новогодняя диагностика — только заставка, она не трогает nfqws2 и конфиг.
+ui_new_year() {
+  [[ ${Z2R_NEW_YEAR_SHOWN:-0} == 0 ]] || return 0
+  Z2R_NEW_YEAR_SHOWN=1
+  [[ -t 0 && -t 1 && -n ${TERM:-} && $TERM != dumb ]] || return 0
+  case $(date +%F) in
+    2026-12-31|2027-01-0[1-7]) ;;
+    *) return 0 ;;
+  esac
+
+  local size rows cols roll scene=tree i
+  size=$(stty size 2>/dev/null) || return 0
+  read -r rows cols <<< "$size"
+  (( rows >= 20 && cols >= 35 )) || return 0
+  if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then
+    tui_session_resume || return 0
+  fi
+  printf '\e[H\e[2J'
+
+  # 32700 кратно 100: без смещения от остатка RANDOM % 100.
+  while :; do
+    roll=$RANDOM
+    (( roll < 32700 )) && break
+  done
+  case $((roll % 100)) in
+    0) scene=ricardo ;;
+    1) scene=skeleton ;;
+  esac
+
+  printf 'Проверка состояния nfqws2… '
+  sleep 0.22
+  printf '\e[32mOK\e[0m\nПроверка новогоднего настроения… '
+  sleep 0.28
+  printf '\e[31mFAILED\e[0m\nОбнаружено критическое отсутствие праздника.\n'
+  sleep 0.22
+  printf 'Применение стратегии обхода…\n'
+  sleep 0.22
+  printf '\n\e[36m%s\e[0m\n\n\e[1;33m🎄 С Новым 2027 годом!\e[0m\n' '--lua-desync=dedmoroz:repeats=2027'
+  printf 'Enter — в главное меню\n'
+  if [[ $scene == tree ]] || ! _ui_new_year_clip "$scene" "$rows" "$cols"; then
+    printf '\n'
+    for ((i=0; ; i++)); do
+      (( i == 0 )) || printf '\e[9A'
+      _ui_new_year_tree_frame "$((i % 16))"
+      if _ui_new_year_wait_enter; then break; fi
+    done
+  fi
+  # TUI уже открыл свой экран и восстановит терминал штатными ловушками.
+  if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then printf '\e[H\e[2J'; fi
+}
+
+# Таймаут задаёт темп кадров; обычные клавиши не закрывают заставку.
+_ui_new_year_wait_enter() {
+  local key
+  if IFS= read -rsn 1 -t 0.09 key; then
+    [[ -z $key || $key == $'\r' ]]
+  else
+    # EOF при отключении терминала — не оставляем бесконечный цикл без ввода.
+    [[ $? == 1 ]]
+  fi
+}
+
+_ui_new_year_tree_frame() {
+  local frame="$1" row left right line art
+  local gold=$'\e[93m' green=$'\e[32m' reset=$'\e[0m'
+  local pink=$'\e[95m' blue=$'\e[96m' output=''
+  local -a sprite=('       ^       ' '      /#\      ' '     /o+@\     ' '    /+o+@+\    ' '   /_@_o_+_\   '
+                   '    /o+@+o\    ' '   /+o+@+o+\   ' '  /_@_o_+_@_\  ' '      |#|      ')
+  (( frame / 2 % 2 == 0 )) || { pink=$'\e[96m'; blue=$'\e[95m'; }
+  for ((row=0; row<9; row++)); do
+    line=${sprite[row]}
+    line=${line//^/${gold}*${green}}
+    line=${line//o/${pink}o${green}}
+    line=${line//@/${blue}o${green}}
+    line=${line//#/${gold}#${green}}
+    printf -v art '\r\e[2K\e[11G%s%s%s' "$green" "$line" "$reset"
+    # Координаты снежинок сдвигаются вниз от кадра к кадру.
+    left=$(((row - frame + 18) % 9)); right=$(((row - frame / 2 + 9) % 9))
+    if (( left % 2 == 0 )); then
+      printf -v art '%s\e[%dG\e[37m*\e[0m' "$art" "$((2 + (left * 3 + frame / 3) % 8))"
+    fi
+    if (( right % 2 == 1 )); then
+      printf -v art '%s\e[%dG\e[36m.\e[0m' "$art" "$((26 + (right * 3 + frame / 4) % 8))"
+    fi
+    output+="$art"$'\r\n'
+  done
+  printf '%s' "$output"
+}
+
+# Короткие фрагменты уже переведены в кадры: SSH не скачивает и не декодирует видео.
+_ui_new_year_clip() {
+  local asset="${BASH_SOURCE[0]%/*}/new_year_clips.sh"
+  local LC_ALL=C scene="$1" rows=13 cols=48 glyph frame i y x offset key last output
+  local loop_start=0
+  local alphabet=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/
+  local -a palette clip rendered=()
+  local -A inks=()
+  [ -r "$asset" ] && source "$asset" && _ui_new_year_clip_data "$scene" || return 1
+  if (( $2 < 24 || $3 < 50 )); then rows=9; cols=32; fi
+  for ((i=0; i<64; i++)); do
+    printf -v glyph '\e[38;5;%d;48;5;%dm' "${palette[i / 8]}" "${palette[i % 8]}"
+    inks[${alphabet:i:1}]=$glyph
+  done
+  case $scene in
+    ricardo) printf '    Рикардо Милос вышел на танцпол!\n' ;;
+    skeleton) printf '    Скелет вышел на танцпол!\n' ;;
+  esac
+  i=0
+  for frame in "${clip[@]}"; do
+    output=''
+    if (( i++ > 0 )); then printf -v output '\e[%dA' "$rows"; fi
+    for ((y=0; y<rows; y++)); do
+      output+=$'\r\e[2K\e[2G'
+      last=''
+      for ((x=0; x<cols; x++)); do
+        offset=$((y * 13 / rows * 48 + x * 48 / cols))
+        key=${frame:offset:1}
+        if [[ $key != "$last" ]]; then output+=${inks[$key]}; last=$key; fi
+        output+='▀'
+      done
+      output+=$'\e[0m\r\n'
+    done
+    printf '%s' "$output"
+    # Вступление рисуем один раз; в кэш попадают только кадры цикла.
+    if (( i > loop_start )); then rendered+=("${output#*$'\r'}"); fi
+    if _ui_new_year_wait_enter; then return 0; fi
+  done
+  # Повторно используем готовый ANSI, не декодируя каждый цикл на роутере.
+  while :; do
+    for output in "${rendered[@]}"; do
+      printf '\e[%dA\r%s' "$rows" "$output"
+      if _ui_new_year_wait_enter; then return 0; fi
+    done
+  done
+}
+
 submenu_item() {
   local key="$1"
   local state="${4:-auto}"
