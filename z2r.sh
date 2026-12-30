@@ -2666,6 +2666,7 @@ get_menu() {
       for menu_file in "$ZAPRET2_ROOT/config" "$ZAPRET2_ROOT/config.default" "$menu_bin" \
           "$ORCH_LOCK_FILE" "$ORCH_DIR/locked.manual.tsv" /tmp/nfqws2_1.err \
           "${DEPLOY_VERSION_FILE:-}" "${DEPLOY_LATEST_FILE:-}" "${DEPLOY_CACHE_DIR:-}/sources.env" \
+          "$(z2r_media_cookies_file 2>/dev/null)" \
           "$ZATOR_ROOT/webui/run-webui.sh"; do
         [[ ! -e $menu_file ]] || menu_files+=("$menu_file")
       done
@@ -2688,6 +2689,7 @@ get_menu() {
         "$ORCH_LOCK_FILE"|"$ORCH_DIR/locked.manual.tsv") group=locks ;;
         "$menu_bin") group=bin ;;
         /tmp/nfqws2_1.err) group=err ;;
+        "$(z2r_media_cookies_file 2>/dev/null)") group=ytcookie ;;
         *) group=deploy ;;
       esac
       menu_stamp[$group]+="$menu_file|$meta"$'\n'
@@ -2745,7 +2747,13 @@ get_menu() {
         MENU_ERR_STATE="${red} (ошибок: ${MENU_ERR_N})${yellow}"
       fi
     fi
-    for group in config default locks bin err deploy; do menu_previous[$group]=${menu_stamp[$group]:-}; done
+    if (( refresh )) || [[ ${menu_stamp[ytcookie]:-} != "${menu_previous[ytcookie]:-}" ]]; then
+      MENU_YT_COOKIES="нет"
+      if type z2r_media_cookies_menu_text >/dev/null 2>&1; then
+        MENU_YT_COOKIES="$(z2r_media_cookies_menu_text)" || MENU_YT_COOKIES="нет"
+      fi
+    fi
+    for group in config default locks bin err deploy ytcookie; do menu_previous[$group]=${menu_stamp[$group]:-}; done
     if [[ "$Z2R_TUI_MODE" == 0 || ${tui_console_epoch:-0} != "$stats_epoch" ]] || (( SECONDS - tui_main_stats_at >= 5 )); then
       stats_epoch=${tui_console_epoch:-0}; tui_main_stats_at=$SECONDS
       MENU_UPTIME="$(platform_uptime_text)" || MENU_UPTIME="неизвестно"
@@ -2813,6 +2821,7 @@ ${Fcyan}19.${yellow} Доп. настройки (reasm, WG, QUIC-fakes, keenetic
 ${Fcyan}20.${yellow} Управление портами NFQWS2 (TCP/UDP). Сейчас: ${plain}[${MENU_PORTS}]${yellow}
 ${Fcyan}21.${yellow} Управление бэкапами (создание/восстановление/удаление архивов)
 ${Fcyan}23.${yellow} Client scopes (Beta): разные стратегии разным устройствам по IP. Сейчас: ${plain}[${MENU_CLIENT_SCOPE}]${yellow}
+${Fcyan}24.${yellow} Куки YouTube (авторизация медиа-проверок Googlevideo). Сейчас: ${plain}[${MENU_YT_COOKIES}]${yellow}
 ${Fcyan}666.${yellow} Ошибки nfqws2 — журнал последнего запуска${MENU_ERR_STATE}
 ${Fcyan}777.${yellow} Активировать zeefeer premium (Нажимать только Valery ProD, avg97, Xoz, GeGunT, blagodarenya, mikhyan, Xoz, andric62, Whoze, Necronicle, Andrei_5288515371, Nomand, Dina_turat, Nergalss, Александру, АлександруП, vecheromholodno, ЕвгениюГ, Dyadyabo, skuwakin, izzzgoy, Grigaraz, Reconnaissance, comandante1928, umad, rudnev2028, rutakote, railwayfx, vtokarev1604, Grigaraz, a40letbezurojaya и subzeero452 и остальным поддержавшим проект. Но если очень хочется - можно нажать и другим)${plain}"
     main_items+=$'\n'"${Bred}${Fplain}17. Не знаешь, с чего начать? Есть проблемы? Жми сюда!${plain}"
@@ -2877,6 +2886,10 @@ CPU: -
   "23")
     toggle_client_scope_mode || true
     pause_enter
+    ;;
+
+  "24")
+    cookies_youtube_submenu
     ;;
 
   "3")

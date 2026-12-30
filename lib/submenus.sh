@@ -3610,3 +3610,168 @@ beginner_guide_menu() {
     pause_enter
   fi
 }
+
+# --- П.24: Куки YouTube (авторизация медиа-проверок) ---
+# Куки поднимают запрос к innertube до «залогиненного»: бот-гейт YouTube
+# (LOGIN_REQUIRED/auth_required в проверке профиля 2) пропускает такие чаще —
+# тот же механизм, что cookies-from-browser у yt-dlp. Файл секретный:
+# НЕ входит в z2r_backup_state_files, значения кук не печатаются никогда.
+
+cookies_youtube_print_state() {
+  local cf st mode size mtime
+  cf=$(z2r_media_cookies_file)
+  echo -e "Файл: ${plain}${cf}${plain}"
+  if [ ! -s "$cf" ]; then
+    echo -e "Состояние: ${red}не заданы${plain} (медиа-проверки идут без авторизации, бот-гейт может блокировать)"
+    return 0
+  fi
+  st=$(z2r_media_cookies_parse "$cf") || st="none 0"
+  mode=${st%% *}
+  size=$(wc -c < "$cf" 2>/dev/null | tr -d ' ')
+  mtime=$(ls -l "$cf" 2>/dev/null | awk '{print $6, $7, $8}')
+  case "$mode" in
+    netscape) mode="Netscape cookies.txt" ;;
+    header)   mode="строка Cookie" ;;
+    *)        mode="неопознанный формат" ;;
+  esac
+  case "${st#* }" in
+    1) echo -e "Состояние: ${green}установлены${plain} (формат: $mode, SAPISID: ${green}найден${plain}, $size байт, изменены: $mtime)" ;;
+    *) echo -e "Состояние: ${yellow}установлены частично${plain} (формат: $mode, SAPISID: ${yellow}не найден${plain} — заголовка авторизации не будет, гейт может не пустить)" ;;
+  esac
+}
+
+cookies_youtube_help() {
+  echo -e "${cyan}Как получить куки и что важно знать${plain}"
+  echo '1. Зайдите на youtube.com в браузере под нужным Google-аккаунтом.'
+  echo '2. F12 -> вкладка Network -> обновите страницу (F5).'
+  echo '3. Кликните любой запрос к youtube.com -> Headers -> Request Headers.'
+  echo '4. Найдите строку "Cookie:" и скопируйте её значение ЦЕЛИКОМ (то, что'
+  echo '   после "Cookie: "). Альтернатива — расширение типа Cookie-Editor:'
+  echo '   Export -> Header String или Netscape (файл cookies.txt).'
+  echo '5. Вставьте скопированное в пункт 1 этого меню. Или сохраните файл'
+  echo "   вручную: $(z2r_media_cookies_file), chmod 600."
+  echo ''
+  echo -e "${cyan}Зачем это нужно${plain}"
+  echo 'Проверка профиля 2 (Googlevideo) обращается к API YouTube. Если YouTube'
+  echo 'помечает ваш IP (CGNAT, VPN, «плохой» диапазон), API отвечает'
+  echo 'LOGIN_REQUIRED и проверка показывает auth_required. Залогиненный запрос'
+  echo '(с куками) такой фильтр проходит заметно чаще — это не гарантия, YouTube'
+  echo 'может менять правила, но обычно куки решают.'
+  echo ''
+  echo -e "${red}Безопасность${plain}"
+  echo '- Куки — это полный доступ к аккаунту, как пароль: любой, у кого окажется'
+  echo '  файл или строка, войдёт в аккаунт без пароля и без 2FA.'
+  echo -e "${red}- Используйте ОТДЕЛЬНЫЙ Google-аккаунт, не основной.${plain}"
+  echo '- Не передавайте куки третьим лицам: не выкладывайте в чаты и на форумах,'
+  echo '  не вставляйте в скриншоты и логи, не отдавайте «помогающим». Если куки'
+  echo '  утекли — выйдите из всех сессий аккаунта (Google: Безопасность -> Ваши устройства).'
+  echo ''
+  echo -e "${cyan}Почему куки не попадают в бэкапы zator${plain}"
+  echo 'Бэкапы копируются на другие устройства и хранилища, где файл может лежать'
+  echo 'месяцами. Куки — секрет уровня пароля, поэтому zator осознанно не включает'
+  echo 'их в список файлов бэкапа: после восстановления бэкапа на новом устройстве'
+  echo 'куки устанавливаются заново этим же пунктом меню.'
+}
+
+cookies_youtube_install() (
+  local cf tmpf body line st names
+  cf=$(z2r_media_cookies_file)
+  echo -e "${yellow}Куки — полный доступ к аккаунту. Используйте отдельный Google-аккаунт;${plain}"
+  echo -e "${yellow}чужие куки не вставляйте, значения никому не показывайте.${plain}"
+  echo 'Вставьте строку Cookie (одной строкой) или содержимое cookies.txt.'
+  echo 'Завершение ввода — пустая строка (Enter).'
+  body=""
+  while IFS= read -r line; do
+    [ -n "$line" ] || break
+    body+="${line%$'\r'}"$'\n'
+  done
+  case "$body" in "") echo 'Пусто — отмена.'; return 0 ;; esac
+  umask 077
+  tmpf=$(mktemp 2>/dev/null) || return 0
+  trap 'rm -f "$tmpf" 2>/dev/null' EXIT
+  printf '%s' "$body" > "$tmpf"
+  st=$(z2r_media_cookies_parse "$tmpf")
+  case "${st%% *}" in
+    netscape) names=$(awk -F'\t' 'NF>=7 && $6!="" {print $6}' "$tmpf" | sort -u | head -n 14 | tr '\n' ' ') ;;
+    header)   names=$(tr ';,' '\n\n' < "$tmpf" | sed 's/^[[:space:]]*//;s/^Cookie: //;s/[[:space:]].*$//;s/=.*$//' | grep -E '^[A-Za-z0-9_.-]{1,64}$' | sort -u | head -n 14 | tr '\n' ' ') ;;
+    *)        names="" ;;
+  esac
+  echo ''
+  echo -e "Формат: ${plain}${st%% *}${plain}; SAPISID: $([ "${st#* }" = 1 ] && echo -e "${green}найден${plain}" || echo -e "${yellow}не найден${plain} — заголовка авторизации не будет")"
+  echo -e "Имена кук (только имена, значения не показываются): ${plain}${names:-нет}${plain}"
+  read -re -p "Записать в $(z2r_media_cookies_file)? (y/N) " yn
+  case "$yn" in
+    y|Y|д|Д)
+      mkdir -p "${cf%/*}" 2>/dev/null
+      if mv -f "$tmpf" "$cf" && chmod 600 "$cf"; then
+        echo -e "${green}Куки записаны: ${cf}${plain}"
+        tmpf=""
+      else
+        echo -e "${red}Не удалось записать файл.${plain}"
+      fi
+      ;;
+    *) echo 'Отменено.' ;;
+  esac
+)
+
+cookies_youtube_check() (
+  local d vid st rr
+  vid="${Z2R_MEDIA_VIDEO_ID:-$Z2R_MEDIA_DEFAULT_VIDEO_ID}"
+  case "$vid" in
+    https://*) echo 'Прямая ссылка в этой проверке не участвует; используйте п.01.'; return 0 ;;
+  esac
+  d=$(mktemp -d 2>/dev/null) || return 0
+  trap 'rm -rf "$d" 2>/dev/null' EXIT
+  echo "Проверка API YouTube (только резолвер, без загрузки видео: $vid)..."
+  if z2r_media_resolve "$vid" "$d"; then
+    echo -e "${green}API YouTube: OK — бот-гейт пройден, ссылки получены.${plain}"
+  else
+    st=""
+    IFS= read -r st < "$d/status" || st=resolver_error
+    st=${st%%|*}; [ -n "$st" ] || st=resolver_error
+    echo -e "${yellow}API YouTube: $(z2r_media_state_hint "$st").${plain}"
+    if [ -s "$d/status.reason" ]; then
+      IFS= read -r rr < "$d/status.reason"
+      echo -e "${yellow}  reason: ${rr}${plain}"
+    fi
+    [ "$st" = auth_required ] || return 0
+    if [ -s "$(z2r_media_cookies_file)" ]; then
+      echo -e "${yellow}Куки заданы, но гейт всё ещё закрывается — попробуйте обновить куки (перелогин и новые куки) или другой аккаунт.${plain}"
+    else
+      echo -e "${yellow}Куки не заданы — установите их в этом меню или попробуйте позже/другое видео.${plain}"
+    fi
+  fi
+)
+
+cookies_youtube_delete() {
+  local cf
+  cf=$(z2r_media_cookies_file)
+  [ -e "$cf" ] || { echo 'Куки не установлены.'; return 0; }
+  read -re -p "Удалить куки YouTube? (y/N) " yn
+  case "$yn" in
+    y|Y|д|Д) rm -f "$cf" && echo -e "${green}Куки удалены.${plain}" ;;
+    *) echo 'Отменено.' ;;
+  esac
+}
+
+cookies_youtube_submenu() {
+  local choice
+  while true; do
+    echo -e "${cyan}--- Куки YouTube (авторизация медиа-проверок) ---${plain}"
+    cookies_youtube_print_state
+    echo -e "${Fcyan}1.${yellow} Установить/заменить куки (вставить из браузера)"
+    echo -e "${Fcyan}2.${yellow} Как получить куки и что важно знать (инструкция)"
+    echo -e "${Fcyan}3.${yellow} Проверить доступ (только API YouTube, без загрузки)"
+    echo -e "${Fcyan}4.${yellow} Удалить куки"
+    echo -e "${Fcyan}0.${yellow} Назад"
+    read -re -p "" choice || return 0
+    case "$choice" in
+      "0"|"") return 0 ;;
+      "1") cookies_youtube_install ;;
+      "2") cookies_youtube_help; pause_enter ;;
+      "3") cookies_youtube_check; pause_enter ;;
+      "4") cookies_youtube_delete ;;
+      *) ui_invalid_input ;;
+    esac
+  done
+}

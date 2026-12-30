@@ -175,53 +175,93 @@ _z2r_media_curl() (
 )
 
 # curl без пользовательского .curlrc, proxy/cookies и повторов. Никаких Player JS.
+# Единый путь к файлу кук YouTube (меню п.24 и z2r_media_api).
+z2r_media_cookies_file() {
+    printf '%s\n' "${Z2R_MEDIA_COOKIES:-${ZATOR_ROOT:-/opt/zator}/extra_strats/cache/yt_cookies.txt}"
+}
+
+# Разбор файла кук. stdout: "<cmode> <sapisid01>" (none|header|netscape, 0|1).
+# Глобальные _Z2R_MEDIA_COOKIE_SID (секрет, наружу не печатать) и
+# _Z2R_MEDIA_COOKIE_LINE (строка для -H Cookie в header-режиме).
+# Формат: Netscape cookies.txt (строки с табами, '#'-комментарии) → curl -b
+# файл; строка заголовка Cookie (копипаста из браузера, возможен префикс
+# "Cookie:") → curl -H. Смешивать нельзя: curl -b со строкой вместо файла
+# шлёт мусорный заголовок.
+z2r_media_cookies_parse() {
+    local cf="$1" first sid
+    _Z2R_MEDIA_COOKIE_SID=""; _Z2R_MEDIA_COOKIE_LINE=""
+    [ -s "$cf" ] || { printf 'none 0\n'; return 0; }
+    local cmode=header
+    while IFS= read -r first; do
+        first=${first%$'\r'}
+        case "$first" in ''|\#*) continue ;; esac
+        case "$first" in *$'\t'*) cmode=netscape ;; esac
+        break
+    done < "$cf"
+    sid=$(awk -F'\t' '$6=="SAPISID" || $6=="__Secure-1PAPISID" || $6=="__Secure-3PAPISID" {sub(/\r$/,"",$7); print $7; exit}' "$cf" 2>/dev/null)
+    case "$sid" in ''|*[!a-zA-Z0-9_-]*)
+        sid=$(sed -n 's/^.*[^A-Za-z0-9_-]SAPISID=\([A-Za-z0-9_-]*\).*$/\1/p; s/^SAPISID=\([A-Za-z0-9_-]*\).*$/\1/p' "$cf" 2>/dev/null | head -n 1) ;;
+    esac
+    case "$sid" in ''|*[!a-zA-Z0-9_-]*) sid="" ;; esac
+    _Z2R_MEDIA_COOKIE_SID=$sid
+    if [ "$cmode" = header ]; then
+        first=${first#Cookie: }; first=${first#cookie: }
+        case "$first" in *=*) ;; *) first="" ;; esac
+        # не-ASCII/непечатаемое в строке кук — выбрасываем строку целиком
+        [ -z "$(printf '%s' "$first" | tr -d '\40-\176')" ] || first=""
+    fi
+    _Z2R_MEDIA_COOKIE_LINE=$first
+    if [ -n "$sid" ]; then printf '%s 1\n' "$cmode"; else printf '%s 0\n' "$cmode"; fi
+}
+
+# Текст состояния кук для строки меню п.24 (значения кук не показываются).
+z2r_media_cookies_menu_text() {
+    local cf st mode
+    cf=$(z2r_media_cookies_file)
+    st=$(z2r_media_cookies_parse "$cf")
+    mode=${st%% *}
+    case "$mode" in
+        none) printf 'нет' ;;
+        netscape)
+            case "${st#* }" in
+                1) printf 'есть (Netscape, SAPISID)' ;;
+                *) printf 'есть (Netscape, без SAPISID)' ;;
+            esac ;;
+        *)
+            case "${st#* }" in
+                1) printf 'есть (строка Cookie, SAPISID)' ;;
+                *) printf 'есть (строка Cookie)' ;;
+            esac ;;
+    esac
+}
+
 z2r_media_api() {
     local url="$1" request="$2" output="$3"
     set --
     if [ "${Z2R_SUPERSWEEP_ISOLATED:-0}" = 1 ] && [ -n "${Z2R_TLS_LOCAL_PORTS:-}" ]; then
         set -- "$@" --local-port "$Z2R_TLS_LOCAL_PORTS"
     fi
-    # Куки YouTube (Netscape cookies.txt или строка заголовка Cookie) поднимают
-    # запрос до «залогиненного»: бот-гейт (LOGIN_REQUIRED/auth_required)
-    # пропускает такие заметно чаще — штатный обход, тот же механизм, что
-    # cookies-from-browser у yt-dlp. SAPISIDHASH — как у youtube-dl:
-    # Authorization: SAPISIDHASH <unixtime>_<sha1hex> от строки
+    # Куки YouTube — «залогиненный» режим API: бот-гейт (LOGIN_REQUIRED/
+    # auth_required) пропускает такие заметно чаще — штатный обход, тот же
+    # механизм, что cookies-from-browser у yt-dlp. SAPISIDHASH — как у
+    # youtube-dl: Authorization: SAPISIDHASH <unixtime>_<sha1hex> от строки
     # "<unixtime> <SAPISID> https://www.youtube.com"; без sha1sum остаётся
     # голый Cookie-заголовок. Файл НЕ входит в z2r_backup_state_files.
-    local cf="${Z2R_MEDIA_COOKIES:-${ZATOR_ROOT:-/opt/zator}/extra_strats/cache/yt_cookies.txt}"
+    local cf st ts h
+    cf=$(z2r_media_cookies_file)
     if [ -s "$cf" ]; then
-        local sid ts h first cmode
-        # Формат: Netscape cookies.txt (строки с табами, '#'-комментарии) →
-        # curl -b файл; строка заголовка Cookie (копипаста из браузера,
-        # возможен префикс "Cookie:") → curl -H. Смешивать нельзя: curl -b
-        # со строкой вместо файла шлёт мусорный заголовок.
-        cmode=hdr; first=""
-        while IFS= read -r first; do
-            first=${first%$'\r'}
-            case "$first" in ''|\#*) continue ;; esac
-            case "$first" in *$'\t'*) cmode=file ;; esac
-            break
-        done < "$cf"
-        sid=$(awk -F'\t' '$6=="SAPISID" || $6=="__Secure-1PAPISID" || $6=="__Secure-3PAPISID" {sub(/\r$/,"",$7); print $7; exit}' "$cf" 2>/dev/null)
-        case "$sid" in ''|*[!a-zA-Z0-9_-]*)
-            sid=$(sed -n 's/^.*[^A-Za-z0-9_-]SAPISID=\([A-Za-z0-9_-]*\).*$/\1/p; s/^SAPISID=\([A-Za-z0-9_-]*\).*$/\1/p' "$cf" 2>/dev/null | head -n 1) ;;
+        st=$(z2r_media_cookies_parse "$cf")
+        case "${st#* }" in
+            1)
+                ts=$(date +%s)
+                h=$(printf '%s %s %s' "$ts" "$_Z2R_MEDIA_COOKIE_SID" 'https://www.youtube.com' | sha1sum 2>/dev/null | cut -d' ' -f1)
+                case "$h" in ''|*[!0-9a-f]*) h="" ;; esac
+                [ -z "$h" ] || set -- "$@" -H "Authorization: SAPISIDHASH ${ts}_${h}" ;;
         esac
-        case "$sid" in ''|*[!a-zA-Z0-9_-]*) sid="" ;; esac
-        if [ -n "$sid" ]; then
-            ts=$(date +%s)
-            h=$(printf '%s %s %s' "$ts" "$sid" 'https://www.youtube.com' | sha1sum 2>/dev/null | cut -d' ' -f1)
-            case "$h" in ''|*[!0-9a-f]*) h="" ;; esac
-            [ -z "$h" ] || set -- "$@" -H "Authorization: SAPISIDHASH ${ts}_${h}"
-        fi
-        if [ "$cmode" = file ]; then
-            set -- "$@" -b "$cf"
-        else
-            first=${first#Cookie: }; first=${first#cookie: }
-            case "$first" in *=*) ;; *) first="" ;; esac
-            # не-ASCII/непечатаемое в строке кук — выбрасываем строку целиком
-            [ -z "$(printf '%s' "$first" | tr -d '\40-\176')" ] || first=""
-            [ -z "$first" ] || set -- "$@" -H "Cookie: $first"
-        fi
+        case "${st%% *}" in
+            netscape) set -- "$@" -b "$cf" ;;
+            header) [ -z "$_Z2R_MEDIA_COOKIE_LINE" ] || set -- "$@" -H "Cookie: $_Z2R_MEDIA_COOKIE_LINE" ;;
+        esac
         set -- "$@" -H 'Origin: https://www.youtube.com' -H 'Referer: https://www.youtube.com/'
     fi
     _z2r_media_curl "${output%/*}" 262144 "$output" -q "${Z2R_MEDIA_FAMILY:--4}" --noproxy '*' --proto '=https' -s --connect-timeout 5 --max-time 15 \
