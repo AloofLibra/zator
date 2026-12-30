@@ -2581,14 +2581,16 @@ z2r_show_error_journal() {
     echo ""
     echo -e "${yellow}Источник: $ZATOR_ROOT/z2r_lib/zapret2-watchdog.log, последние 15 событий. Если пусто — watchdog не установлен или ещё ничего не ловил.${plain}"
   fi
-  # Журнал ndm-хука (только Keenetic): что хук делал на пересборках firewall.
-  # Лог в RAM, после ребута чист.
-  if [ "${hardware:-}" = keenetic ] && [ -s /tmp/z2r-hook.log ]; then
+  # Журнал ndm-хука (только Keenetic): хук восстанавливает правила zapret2
+  # после пересборок firewall, которые ndm делает каждые 30 минут. В журнал
+  # попадают только restore и fail ; здесь показываются одни сбои — строки
+  # restore штатны и в меню ошибок не нужны.
+  if [ "${hardware:-}" = keenetic ] && grep -q ' fail ' /tmp/z2r-hook.log 2>/dev/null; then
     echo ""
-    echo "--- Журнал ndm-хука (пересборки firewall) ---"
-    tail -20 /tmp/z2r-hook.log
+    echo "--- Хук firewall не смог восстановить правила zapret2 ---"
+    grep ' fail ' /tmp/z2r-hook.log | tail -10
     echo ""
-    echo -e "${yellow}Источник: /tmp/z2r-hook.log, последние 20 событий. intact — правила целы, restore — восстановлены, fail — не восстановились за три попытки, skip — нечего делать (нет демона, чужая таблица). Вывод последнего start-fw: /tmp/z2r-hook.log.restore${plain}"
+    echo -e "${yellow}После пересборки firewall Keenetic правила не восстановились за три попытки : в эти моменты обход мог лежать. Что именно не вставало — после «last:». Пришлите /tmp/z2r-hook.log и /tmp/z2r-hook.log.restore в поддержку.${plain}"
   fi
 }
 

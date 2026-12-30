@@ -25,8 +25,9 @@
 # и семейство в переменных : table (mangle|nat|filter, прочие игнорируются),
 # type (iptables|ip6tables; пусто или незнакомо — таблица события проверяется
 # у обоих).
-# Журнал : строка на семейство и событие в /tmp/z2r-hook.log (RAM), хвост
-# показывает п.666. Смоук : tests/keenetic_hook_smoke.sh.
+# Журнал : в /tmp/z2r-hook.log (RAM) попадают только restore, fail и
+# нечитаемый снимок ; п.666 показывает его лишь при сбоях. Смоук :
+# tests/keenetic_hook_smoke.sh.
 
 PATH="${Z2R_HOOK_PATH:+$Z2R_HOOK_PATH:}/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
@@ -47,7 +48,19 @@ _zh_n=0
 
 # Журнал : время из /proc/uptime, запись встроенными read/echo — на быстром
 # пути ни одного процесса; после 300 строк (Z2R_HOOK_LOG_MAX) ротация одним mv.
+# Пишется только то, что стоит читать : хук восстановил правила (restore), не
+# смог за три попытки (fail) или дважды не прочёл таблицу (noread). Штатные
+# события — правила целы, zapret2 остановлен, чужая таблица — не пишутся :
+# ndm пересобирает firewall каждые 30 минут, иначе журнал превращается в шум.
 _zh_journal() {
+	set -f
+	set -- $*
+	set +f
+	case "$2" in
+		restore|fail|supersweep-fail) ;;
+		skip) case "$*" in *reason=noread*) ;; *) return 0 ;; esac ;;
+		*) return 0 ;;
+	esac
 	{ read -r _zh_n < "$_zh_log.n"; } 2>/dev/null || _zh_n=0
 	case "$_zh_n" in ''|*[!0-9]*) _zh_n=0 ;; esac
 	[ "$_zh_n" -lt "$_zh_max" ] || { mv -f "$_zh_log" "$_zh_log.1" 2>/dev/null; _zh_n=0; }
