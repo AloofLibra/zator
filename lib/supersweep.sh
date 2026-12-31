@@ -516,18 +516,28 @@ _supersweep_worker_profile() {
             else
                 out="$(_supersweep_check_target "$url")" || { ss_interrupted=1; break; }
             fi
-            { IFS= read -r v12; IFS= read -r v13; IFS= read -r dl; } <<< "$out"
-            if z2r_ipv6_available; then
-                { IFS= read -r v12_6; IFS= read -r v13_6; IFS= read -r dl_6; } <<< "$out"
-                if [ -n "$v12_6" ] && [ "${v12_6%%|*}" != "N" ]; then
-                    v6_on=1
-                fi
+            # Один here-string на все шесть строк (v4 1-3, v6 4-6): отдельный
+            # второй блок <<< "$out" читал вывод с начала — v6-переменные
+            # получали v4-строки.
+            { IFS= read -r v12; IFS= read -r v13; IFS= read -r dl; \
+              IFS= read -r v12_6; IFS= read -r v13_6; IFS= read -r dl_6; } <<< "$out"
+            if z2r_ipv6_available && [ -n "$v12_6" ] && [ "${v12_6%%|*}" != "N" ]; then
+                v6_on=1
             fi
-            short="$(z2r_tls_short_result "$v12" "$v13" "$dl" "$tls_pref")"
+            # Вердикт dual из общего движка (ревью PR #92): прежде short
+            # оставался вердиктом v4 — стратегия, зелёная лишь по v6, шла
+            # в красные.
+            if [ "$v6_on" = 1 ]; then
+                short="$(z2r_tls_short_result_dual "$v12" "$v13" "$dl" "$v12_6" "$v13_6" "$dl_6" "$tls_pref")"
+            else
+                short="$(z2r_tls_short_result "$v12" "$v13" "$dl" "$tls_pref")"
+            fi
             if [ "$name" = gv ] && [ "$Z2R_SUPERSWEEP_MEDIA" != 0 ]; then
                 short="unknown|Плюшевый TLS/CDN-тест — медиаданные не проверены; ${short#*|}"
             fi
         fi
+        # Вердикт НЕ затираем (см. автопрогон): суффикс « (IPv6)» — только
+        # медиа-строке, TLS-ветка получает его из z2r_tls_short_result_dual.
         if [ "$v6_on" = 1 ]; then
             s4="$(z2r_tls_short_result "$v12" "$v13" "$dl" "$tls_pref")"
             s6="$(z2r_tls_short_result "$v12_6" "$v13_6" "$dl_6" "$tls_pref")"
@@ -537,7 +547,9 @@ _supersweep_worker_profile() {
             elif [ "$s6tok" = "ok" ] && [ "$s4tok" != "ok" ]; then
                 famm="v6"
                 dl="$dl_6"
-                short="${short%%|*}|${short#*|} (IPv6)"
+                if [ -n "$media_text" ]; then
+                    short="${short%%|*}|${short#*|} (IPv6)"
+                fi
             elif [ "$s6tok" != "fail" ] && [ "$s4tok" = "fail" ]; then
                 famm="v6"
                 dl="$dl_6"

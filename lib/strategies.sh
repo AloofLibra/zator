@@ -589,19 +589,31 @@ orch_auto_sweep() {
             else
                 out="$(z2r_tls_check_target "$test_url")"
             fi
-            { IFS= read -r v12; IFS= read -r v13; IFS= read -r dl; } <<< "$out"
-            if z2r_ipv6_available; then
-                { IFS= read -r v12_6; IFS= read -r v13_6; IFS= read -r dl_6; } <<< "$out"
-                if [ -n "$v12_6" ] && [ "${v12_6%%|*}" != "N" ]; then
-                    v6_on=1
-                fi
+            # Один here-string на все шесть строк: отдельный второй блок
+            # <<< "$out" читает вывод С НАЧАЛА и забирал v4-строки в
+            # v6-переменные (движок dual печатает v4 строками 1-3, v6 — 4-6).
+            { IFS= read -r v12; IFS= read -r v13; IFS= read -r dl; \
+              IFS= read -r v12_6; IFS= read -r v13_6; IFS= read -r dl_6; } <<< "$out"
+            if z2r_ipv6_available && [ -n "$v12_6" ] && [ "${v12_6%%|*}" != "N" ]; then
+                v6_on=1
             fi
-            short="$(z2r_tls_short_result "$v12" "$v13" "$dl" "$tls_pref")"
+            # Вердикт dual из общего движка: зелёная любая семья, при победе
+            # только v6 — токен ok с суффиксом « (IPv6)». Прежде short
+            # оставался вердиктом v4, и стратегия, зелёная лишь по v6,
+            # считалась FAIL (ревью PR #92).
+            if [ "$v6_on" = 1 ]; then
+                short="$(z2r_tls_short_result_dual "$v12" "$v13" "$dl" "$v12_6" "$v13_6" "$dl_6" "$tls_pref")"
+            else
+                short="$(z2r_tls_short_result "$v12" "$v13" "$dl" "$tls_pref")"
+            fi
             if [ "${_Z2R_GV_TRIAL:-0}" = 1 ]; then
                 short="unknown|Плюшевый TLS/CDN-тест — медиаданные не проверены; ${short#*|}"
             fi
         fi
         # Учёт семей общий для TLS-dual и media: зелёная любая семья.
+        # Вердикт НЕ затираем: TLS-ветке его собрал z2r_tls_short_result_dual,
+        # медиа-вердикт посчитан z2r_media_target — суффикс « (IPv6)» нужен
+        # только медиа-строке (её row-режим семью не тегирует).
         if [ "$v6_on" = 1 ]; then
             s4="$(z2r_tls_short_result "$v12" "$v13" "$dl" "$tls_pref")"
             s6="$(z2r_tls_short_result "$v12_6" "$v13_6" "$dl_6" "$tls_pref")"
@@ -611,7 +623,9 @@ orch_auto_sweep() {
             elif [ "$s6tok" = "ok" ] && [ "$s4tok" != "ok" ]; then
                 famm="v6"
                 dl="$dl_6"
-                short="${short%%|*}|${short#*|} (IPv6)"
+                if [ -n "$media_text" ]; then
+                    short="${short%%|*}|${short#*|} (IPv6)"
+                fi
             elif [ "$s6tok" != "fail" ] && [ "$s4tok" = "fail" ]; then
                 famm="v6"
                 dl="$dl_6"
