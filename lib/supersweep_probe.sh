@@ -59,6 +59,17 @@ supersweep_probe_config() {
         printf '%s\n' "$(date +%s)" > "$dir/sni_pool.pin" || return 1
         sni_pool_lua=1
     fi
+    # rand-стратегии профиля (randfake/hostshuffler/randstream) требуют модуль
+    # рандомизации: без него изолированный план ссылается на функции, которых
+    # нет в Lua-окружении пробы (ревью PR #92) — прогон либо сыплет Lua-ошибками
+    # (health-check останавливает его), либо проверяет эти слоты пустыми.
+    # Модуль без файловых путей: приватная копия без патчей, права выставляет
+    # общий chmod ниже; старой установке без файла — тихий пропуск.
+    local rand_desync_lua=0
+    if [ -f "${ZATOR_ROOT:-/opt/zator}/lua/rand-desync.lua" ]; then
+        cp "${ZATOR_ROOT:-/opt/zator}/lua/rand-desync.lua" "$dir/rand-desync.lua" || return 1
+        rand_desync_lua=1
+    fi
     # --autoexclude есть не во всех сборках: неизвестная опция валит бинарник,
     # поэтому поддержка проверяется по --help и кешируется на процесс.
     local binary="${ZAPRET2_ROOT:-/opt/zapret2}/nfq2/nfqws2"
@@ -85,6 +96,7 @@ supersweep_probe_config() {
             "--lua-init=@${ZAPRET2_ROOT:-/opt/zapret2}/lua/zapret-auto.lua" \
             "--lua-init=@$dir/locked.lua"
         [ "$sni_pool_lua" != 1 ] || printf '%s\n' "--lua-init=@$dir/sni-pool.lua"
+        [ "$rand_desync_lua" != 1 ] || printf '%s\n' "--lua-init=@$dir/rand-desync.lua"
         awk -v ramp_enable="$ramp_enable" -v ramp_args="$ramp_args" '
             /^NFQWS2_OPT="[[:space:]]*$/ { opts=1; next }
             opts && /^"[[:space:]]*$/ { opts=0 }
