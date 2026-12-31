@@ -318,6 +318,10 @@ orch_ask_sweep_tls_pref() {
 
 # Таймаут проверок автопрогона: Enter - оставить как есть, 0 - отмена,
 # иначе целое 1..60 (HEAD-таймаут; докачка масштабируется вдвое).
+# Чистый диалог по контракту orch_ask_*: stdout - ТОЛЬКО ответ. Применение
+# (z2r_tls_timeouts_set с export) - в ВЫЗЫВАЮЩЕЙ оболочке: сеттер внутри
+# $(...) умирал в command substitution, и ввод 30 оставлял фактические
+# 5/10 с (ревью PR #92).
 orch_ask_sweep_timeout() {
     local ans
     echo "Таймаут ожидания ответа сайта. При wssize стоит увеличить время ожидания, чтобы не пропустить рабочую стратегию." >&2
@@ -330,7 +334,7 @@ orch_ask_sweep_timeout() {
                 echo -e "${yellow}Неверный ввод: нужно целое число секунд от 1 до 60.${plain}" >&2
                 ;;
             *)
-                if z2r_tls_timeouts_set "$ans"; then
+                if [ "$ans" -ge 1 ] && [ "$ans" -le 60 ]; then
                     echo "$ans"
                     return 0
                 fi
@@ -371,6 +375,9 @@ orch_run_auto_sweep() {
         pause_enter
         return 0
     fi
+    # Применяем ЗДЕСЬ: сеттер внутри $(orch_ask_sweep_timeout) не выживал
+    # (command substitution) — выбранный таймаут доезжал только до подсказки.
+    [ -z "$t_out" ] || z2r_tls_timeouts_set "$t_out"
 
     pause_total="$(orch_ask_sweep_pause)"
     if [ -z "$pause_total" ]; then

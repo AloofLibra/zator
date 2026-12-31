@@ -289,6 +289,11 @@ supersweep_background_start() {
         export Z2R_MEDIA_VIDEO_ID
         export ORCH_ACTIVE_SCOPE="${ORCH_ACTIVE_SCOPE:-default}"
         export Z2R_SUPERSWEEP_ARCHIVE_DIR Z2R_SUPERSWEEP_STATS_URL TELEMETRY_CFG
+        # Таймаут проверок из диалога меню экспортирует вызывающая оболочка
+        # (z2r_tls_timeouts_set); доносим до re-exec явно, нет значения —
+        # дефолты netcheck (ревью PR #92: выбранный таймаут терялся).
+        [ -z "${Z2R_TLS_MAX_TIME:-}" ] || export Z2R_TLS_MAX_TIME
+        [ -z "${Z2R_TLS_DL_MAX_TIME:-}" ] || export Z2R_TLS_DL_MAX_TIME
         export CONFIG_FILE="$cfg"
         if command -v setsid >/dev/null 2>&1; then
             exec setsid bash "$lib/supersweep_probe.sh" --run "$@"

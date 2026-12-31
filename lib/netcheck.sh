@@ -29,9 +29,14 @@ get_yt_cluster_domain() {
 }
 
 Z2R_TLS_CONNECT_TIMEOUT=3
-Z2R_TLS_MAX_TIME=5
+# Таймауты — env-override, не присвоение: значение задаёт диалог
+# (z2r_tls_timeouts_set экспортирует в вызывающей оболочке), и оно обязано
+# переживать повторный source — фоновый re-exec суперсвипа source-ит эту
+# библиотеку заново и прежним присвоением затирал экспорт обратно в 5/10
+# (ревью PR #92).
+Z2R_TLS_MAX_TIME="${Z2R_TLS_MAX_TIME:-5}"
 Z2R_TLS_DL_RANGE=65536
-Z2R_TLS_DL_MAX_TIME=10
+Z2R_TLS_DL_MAX_TIME="${Z2R_TLS_DL_MAX_TIME:-10}"
 Z2R_TLS_DL_SPEED_LIMIT=2048
 Z2R_TLS_DL_SPEED_TIME=1
 

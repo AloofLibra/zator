@@ -2171,6 +2171,10 @@ supersweep_menu() {
         echo "Отмена."
         return 0
     fi
+    # Применяем ЗДЕСЬ (ревью PR #92): сеттер внутри $(orch_ask_sweep_timeout)
+    # умирал в command substitution; экспорт в этой оболочке доезжает и до
+    # обычного прогона, и до фонового re-exec.
+    [ -z "$t_out" ] || z2r_tls_timeouts_set "$t_out"
     pause="$(supersweep_ask_pause)"
     if [ -z "$pause" ]; then
         echo "Отмена."
