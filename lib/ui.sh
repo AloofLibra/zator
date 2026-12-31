@@ -1,6 +1,48 @@
 # This repository, including its original source code and implementation, is licensed under GNU GPL v3.0; see LICENSE for the full terms. Redistribution, modification, and reuse must comply with that license and preserve applicable copyright and license notices. Unauthorized copying, including verbatim code copying or presenting this repository implementation or operating logic as your own, may be reported to the relevant hosting platforms.
 # UI helpers
 
+# --- Человекочитаемые числа (общие для CLI и WebUI-текстов) ------------------
+# awk-based, без bc; пустой/мусорный вход -> исходная строка как есть.
+# Числа с разрядами: 2097152 -> «2 097 152».
+ui_num_group() {
+  printf '%s' "${1:-}" | awk '
+    { n = $0
+      if (n !~ /^-?[0-9]+$/) { print n; exit }
+      sign = (n ~ /^-/) ? "-" : ""; sub(/^-/, "", n)
+      out = ""
+      while (length(n) > 3) { out = " " substr(n, length(n) - 2, 3) out; n = substr(n, 1, length(n) - 3) }
+      print sign n out }'
+}
+
+# Байты: <1024 -> «N байт»; <1МБ -> «N КБ»; дальше одна десятичная («2 МБ»).
+ui_bytes_human() {
+  awk -v n="${1:-0}" 'BEGIN {
+    if (n !~ /^[0-9]+$/) { print (n == "" ? "0 байт" : n " байт"); exit }
+    if (n < 1024) printf "%d байт", n
+    else if (n < 1048576) { v = n / 1024; s = sprintf("%.1f", v); sub(/\.0$/, "", s); printf "%s КБ", s }
+    else if (n < 1073741824) { v = n / 1048576; s = sprintf("%.1f", v); sub(/\.0$/, "", s); printf "%s МБ", s }
+    else { v = n / 1073741824; s = sprintf("%.1f", v); sub(/\.0$/, "", s); printf "%s ГБ", s } }'
+}
+
+# Секунды: <10 -> одна десятичная; дальше целые; минуты/часы крупнее.
+ui_seconds_human() {
+  awk -v n="${1:-0}" 'BEGIN {
+    if (n !~ /^[0-9]+(\.[0-9]+)?$/) { print n " с"; exit }
+    if (n < 10) { s = sprintf("%.1f", n); sub(/\.0$/, "", s); printf "%s с", s }
+    else if (n < 60) printf "%d с", n
+    else if (n < 3600) printf "%.1f мин", n / 60
+    else printf "%.1f ч", n / 3600 }'
+}
+
+# Битрейт: 90534 -> «90.5 кбит/с», 18120078 -> «18.1 Мбит/с».
+ui_bitrate_human() {
+  awk -v n="${1:-0}" 'BEGIN {
+    if (n !~ /^[0-9]+(\.[0-9]+)?$/) { print n " бит/с"; exit }
+    if (n < 1000) printf "%d бит/с", n
+    else if (n < 1000000) { v = n / 1000; s = sprintf("%.1f", v); sub(/\.0$/, "", s); printf "%s кбит/с", s }
+    else { v = n / 1000000; s = sprintf("%.1f", v); sub(/\.0$/, "", s); printf "%s Мбит/с", s } }'
+}
+
 pause_enter() {
   read -re -p "Enter для продолжения" _ || true
 }

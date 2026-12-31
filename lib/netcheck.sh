@@ -29,11 +29,82 @@ get_yt_cluster_domain() {
 }
 
 Z2R_TLS_CONNECT_TIMEOUT=3
-Z2R_TLS_MAX_TIME=5
+# Таймауты — env-override, не присвоение: значение задаёт диалог
+# (z2r_tls_timeouts_set экспортирует в вызывающей оболочке), и оно обязано
+# переживать повторный source — фоновый re-exec суперсвипа source-ит эту
+# библиотеку заново и прежним присвоением затирал экспорт обратно в 5/10
+# (ревью PR #92).
+Z2R_TLS_MAX_TIME="${Z2R_TLS_MAX_TIME:-5}"
 Z2R_TLS_DL_RANGE=65536
-Z2R_TLS_DL_MAX_TIME=10
+Z2R_TLS_DL_MAX_TIME="${Z2R_TLS_DL_MAX_TIME:-10}"
 Z2R_TLS_DL_SPEED_LIMIT=2048
 Z2R_TLS_DL_SPEED_TIME=1
+
+# Таймаут проверок задаётся интерактивно (п.01, автопрогон, суперсвип):
+# HEAD = T, докачка = 2T; connect-timeout не трогаем.
+z2r_tls_timeouts_set() {
+    local t="$1"
+    case "$t" in ''|*[!0-9]*) return 2 ;; esac
+    [ "$t" -ge 1 ] && [ "$t" -le 60 ] || return 2
+    Z2R_TLS_MAX_TIME="$t"
+    Z2R_TLS_DL_MAX_TIME=$((t * 2))
+    export Z2R_TLS_MAX_TIME Z2R_TLS_DL_MAX_TIME
+}
+
+# --- IPv6 ---
+
+# rc: 0 = v6 есть. Z2R_IPV6_AVAILABLE=1|0 — явный override (тесты, изолированный
+# прогон: транспорт iptables только v4). Результат кешируется на процесс.
+z2r_ipv6_available() {
+    case "${Z2R_IPV6_AVAILABLE:-}" in
+        1|yes|true) return 0 ;;
+        0|no|false|off) return 1 ;;
+    esac
+    if [ -n "${Z2R_IPV6_STATE:-}" ]; then
+        [ "$Z2R_IPV6_STATE" = "1" ]
+        return
+    fi
+    local ok=0
+    if command -v ip >/dev/null 2>&1; then
+        if ip -6 addr show scope global 2>/dev/null | grep -q 'inet6'; then
+            ok=1
+            ip -6 route show default 2>/dev/null | grep -q . || ok=0
+        fi
+    elif [ -r /proc/net/if_inet6 ]; then
+        awk '{c=substr($1,1,1); if (c=="2"||c=="3") f=1} END{exit !f}' /proc/net/if_inet6 2>/dev/null && ok=1
+    fi
+    Z2R_IPV6_STATE="$ok"
+    [ "$ok" = 1 ]
+}
+
+z2r_ipv6_config_disabled() {
+    local cfg="${1:-${ZAPRET2_ROOT:-/opt/zapret2}/config}"
+    [ -f "$cfg" ] || return 1
+    grep -qE '^DISABLE_IPV6="?1"?' "$cfg"
+}
+
+# rc: 0 = AAAA есть, 1 = нет AAAA, 2 = DoH недоступен (решает сам curl -6).
+# Результат кешируется на процесс по домену; используется как гейт -6 проб.
+z2r_ipv6_aaaa() {
+    local domain="$1" key var cached out r
+    key="$(printf '%s' "$domain" | tr -c 'A-Za-z0-9' '_')"
+    var="Z2R_AAAA_$key"
+    cached="${!var:-}"
+    case "$cached" in
+        0|1|2) return "$cached" ;;
+    esac
+    r=2
+    for src in "https://dns.google/resolve?name=$domain&type=AAAA" "https://8.8.8.8/resolve?name=$domain&type=AAAA"; do
+        out="$(curl -4 -s --connect-timeout 3 --max-time 5 -A "$Z2R_CURL_UA" "$src" 2>/dev/null)" || out=""
+        if [ -n "$out" ]; then
+            if printf '%s' "$out" | grep -qE '"data":"[0-9A-Fa-f]*:[0-9A-Fa-f:]*"'; then r=0; else r=1; fi
+            break
+        fi
+    done
+    printf -v "$var" '%s' "$r"
+    return "$r"
+}
+
 
 # Функции движка всегда возвращают 0 (вызовы под set -e в z2r.sh):
 # код возврата curl передаётся внутри данных, а не статусом функции.
@@ -66,10 +137,12 @@ z2r_tls_curl() {
 }
 
 z2r_tls_head_once() {
-    local url="$1" hdr="$2"; shift 2
-    local out rc
+    local url="$1" hdr="$2" fam out rc
+    shift 2
+    fam="${1:--4}"
+    case "$fam" in -4|-6) shift ;; esac
     rc=0
-    out="$(z2r_tls_curl -4 -s -L -k -g -I -o /dev/null -A "$Z2R_CURL_UA" \
+    out="$(z2r_tls_curl "$fam" -s -L -k -g -I -o /dev/null -A "$Z2R_CURL_UA" \
         --connect-timeout "$Z2R_TLS_CONNECT_TIMEOUT" --max-time "$Z2R_TLS_MAX_TIME" \
         -D "$hdr" -w '%{time_total} %{remote_ip}' \
         "$@" "$url" 2>/dev/null)" || rc=$?
@@ -77,7 +150,7 @@ z2r_tls_head_once() {
 }
 
 z2r_tls_probe_version() (
-    local url="$1" ver="$2" flags tmp hdr="${3:-}" raw rc rest time ip first proto code
+    local url="$1" ver="$2" flags tmp hdr="${3:-}" fam="${4:--4}" raw rc rest time ip first proto code
     case "$ver" in
         12) flags="--tlsv1.2 --tls-max 1.2" ;;
         13) flags="--tlsv1.3" ;;
@@ -92,7 +165,7 @@ z2r_tls_probe_version() (
     trap 'exit 130' INT
     trap 'exit 143' TERM
     : >"$hdr"
-    raw="$(z2r_tls_head_once "$url" "$hdr" $flags)"
+    raw="$(z2r_tls_head_once "$url" "$hdr" "$fam" $flags)"
     rc="${raw%%|*}"; rest="${raw#*|}"
     case "$rest" in
         *' '*) time="${rest%% *}"; ip="${rest##* }" ;;
@@ -106,10 +179,10 @@ z2r_tls_probe_version() (
 )
 
 z2r_tls_probe_download() {
-    local url="$1" out rc code rest size time
+    local url="$1" fam="${2:--4}" out rc code rest size time
     rc=0
 
-    out="$(z2r_tls_curl -4 -s -L -k -g -o /dev/null -A "$Z2R_CURL_UA" \
+    out="$(z2r_tls_curl "$fam" -s -L -k -g -o /dev/null -A "$Z2R_CURL_UA" \
         --connect-timeout "$Z2R_TLS_CONNECT_TIMEOUT" --max-time "$Z2R_TLS_DL_MAX_TIME" \
         --speed-limit "$Z2R_TLS_DL_SPEED_LIMIT" --speed-time "$Z2R_TLS_DL_SPEED_TIME" \
         -H "Range: bytes=0-$((Z2R_TLS_DL_RANGE - 1))" \
@@ -161,6 +234,7 @@ z2r_tls_version_state() {
     else
         case "$_z2r_rc" in
             X) _z2r_state=aborted ;;
+            N) _z2r_state=noaddr ;;
             6) _z2r_state=dns ;;
             28) _z2r_state=timeout ;;
             7) _z2r_state=conn ;;
@@ -219,7 +293,7 @@ z2r_tls_poll_sleep() {
 }
 
 z2r_tls_check_target() (
-    local url="$1" tmp v12 v13 dl dl1 dl2 p12 p13 d1_pid d2_pid peek t0 tls_gap pids
+    local url="$1" fam="${2:--4}" tmp v12 v13 dl dl1 dl2 p12 p13 d1_pid d2_pid peek t0 tls_gap pids
     local rc code rc13 code13 size time unused Z2R_TLS_POLL_INTERVAL
     z2r_poll_sleep_init
     Z2R_TLS_POLL_INTERVAL="$(z2r_poll_interval 0.3)"
@@ -228,14 +302,14 @@ z2r_tls_check_target() (
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    z2r_tls_probe_version "$url" 12 "$tmp/h12" >"$tmp/v12" 2>/dev/null </dev/null &
+    z2r_tls_probe_version "$url" 12 "$tmp/h12" "$fam" >"$tmp/v12" 2>/dev/null </dev/null &
     p12=$!
     # Z2R_TLS_PROBE_GAP: интервал между пробами TLS 1.2 и 1.3 — одновременные
     # попытки обеих версий на одну цель читаются ТСПУ как сканер
     tls_gap="${Z2R_TLS_PROBE_GAP:-0}"
     case "$tls_gap" in ''|*[!0-9]*) tls_gap=0 ;; esac
     [ "$tls_gap" -gt 0 ] && sleep "$tls_gap"
-    z2r_tls_probe_version "$url" 13 "$tmp/h13" >"$tmp/v13" 2>/dev/null </dev/null &
+    z2r_tls_probe_version "$url" 13 "$tmp/h13" "$fam" >"$tmp/v13" 2>/dev/null </dev/null &
     p13=$!
 
     t0=$SECONDS
@@ -280,7 +354,7 @@ z2r_tls_check_target() (
     IFS='|' read -r rc code unused <<< "$v12"
     IFS='|' read -r rc13 code13 unused <<< "$v13"
     if z2r_tls_code_ok "$code" || z2r_tls_code_ok "$code13"; then
-        z2r_tls_probe_download "$url" >"$tmp/d1" 2>/dev/null </dev/null &
+        z2r_tls_probe_download "$url" "$fam" >"$tmp/d1" 2>/dev/null </dev/null &
         d1_pid=$!
         wait "$d1_pid" 2>/dev/null || true
         dl1="$(cat "$tmp/d1" 2>/dev/null)" || dl1=""
@@ -288,7 +362,7 @@ z2r_tls_check_target() (
         dl="$dl1"
         IFS='|' read -r rc code size time unused <<< "$dl1"
         if [ "$(z2r_tls_download_state "$rc" "$code" "$size")" != "ok" ]; then
-            z2r_tls_probe_download "$url" >"$tmp/d2" 2>/dev/null </dev/null &
+            z2r_tls_probe_download "$url" "$fam" >"$tmp/d2" 2>/dev/null </dev/null &
             d2_pid=$!
             wait "$d1_pid" "$d2_pid" 2>/dev/null || true
             dl2="$(cat "$tmp/d2" 2>/dev/null)" || dl2=""
@@ -302,11 +376,110 @@ z2r_tls_check_target() (
     printf '%s\n%s\n%s\n' "$v12" "$v13" "$dl"
 )
 
+# Обе семьи параллельно: v4-строки первыми (позиционный контракт прежний),
+# затем v12_6/v13_6/dl_6. Нет v6 или у домена нет AAAA (rc "N") — только 3 строки.
+z2r_tls_check_target_dual() {
+    local url="$1" host dir p4 p6 aaaa out
+    if ! z2r_ipv6_available; then
+        z2r_tls_check_target "$url"
+        return 0
+    fi
+    host="${url#*://}"
+    host="${host%%/*}"
+    host="${host%%:*}"
+    aaaa=2
+    if z2r_ipv6_aaaa "$host"; then aaaa=0; else aaaa=$?; fi
+    dir="$(z2r_tls_tmpdir)" || return 1
+    if [ "$aaaa" = "1" ]; then
+        z2r_tls_check_target "$url" -4 >"$dir/out" 2>/dev/null
+        printf 'N|000|-|-|-\nN|000|-|-|-\nskip\n' >>"$dir/out"
+    else
+        ( z2r_tls_check_target "$url" -4 ) >"$dir/v4" 2>/dev/null </dev/null &
+        p4=$!
+        ( z2r_tls_check_target "$url" -6 ) >"$dir/v6" 2>/dev/null </dev/null &
+        p6=$!
+        wait "$p4" "$p6" 2>/dev/null || true
+        cat "$dir/v4" "$dir/v6" 2>/dev/null >"$dir/out"
+    fi
+    cat "$dir/out" 2>/dev/null
+    rm -rf "$dir"
+    return 0
+}
+
+# Вердикт по обеим семьям: зелёная любая. v6 без AAAA (rc N) не участвует —
+# тогда вердикт ровно прежний по v4.
+z2r_tls_verdict_dual() {
+    local v12="$1" v13="$2" dl="$3" v12_6="$4" v13_6="$5" dl_6="$6"
+    local verdict4 verdict6 tok4 tok6 rc6
+    rc6="${v12_6%%|*}"
+    if [ -z "$v12_6" ] || [ "$rc6" = "N" ]; then
+        z2r_tls_target_verdict "$v12" "$v13" "$dl"
+        return 0
+    fi
+    verdict4="$(z2r_tls_target_verdict "$v12" "$v13" "$dl")"
+    verdict6="$(z2r_tls_target_verdict "$v12_6" "$v13_6" "$dl_6")"
+    tok4="${verdict4%%|*}"
+    tok6="${verdict6%%|*}"
+    if [ "$tok4" = "ok" ]; then
+        printf '%s\n' "$verdict4"
+        return 0
+    fi
+    if [ "$tok6" = "ok" ]; then
+        brief="$(z2r_tls_short_result "$v12" "$v13" "$dl" any)"
+        printf 'ok|Сайт доступен только по IPv6 (по IPv4: %s)\n' "${brief#*|}"
+        return 0
+    fi
+    if [ "$tok4" = "warn" ]; then
+        printf '%s\n' "$verdict4"
+        return 0
+    fi
+    if [ "$tok6" = "warn" ]; then
+        printf 'warn|IPv4 недоступен; по IPv6 работает с ограничениями TLS.\n'
+        return 0
+    fi
+    printf '%s\n' "$verdict4"
+}
+
+# Компактный результат автопрогона по обеим семьям; зелёная только v6 —
+# суффикс " (IPv6)". Формат прежний: "verdict|текст".
+z2r_tls_short_result_dual() {
+    local v12="$1" v13="$2" dl="$3" v12_6="$4" v13_6="$5" dl_6="$6" pref="${7:-any}"
+    local s4 s6 tok4 tok6 rc6
+    s4="$(z2r_tls_short_result "$v12" "$v13" "$dl" "$pref")"
+    rc6="${v12_6%%|*}"
+    if [ -z "$v12_6" ] || [ "$rc6" = "N" ]; then
+        printf '%s\n' "$s4"
+        return 0
+    fi
+    s6="$(z2r_tls_short_result "$v12_6" "$v13_6" "$dl_6" "$pref")"
+    tok4="${s4%%|*}"
+    tok6="${s6%%|*}"
+    if [ "$tok4" = "ok" ]; then
+        printf '%s\n' "$s4"
+        return 0
+    fi
+    if [ "$tok6" = "ok" ]; then
+        printf 'ok|%s (IPv6)\n' "${s6#*|}"
+        return 0
+    fi
+    if [ "$tok4" = "warn" ]; then
+        printf '%s\n' "$s4"
+        return 0
+    fi
+    if [ "$tok6" = "warn" ]; then
+        printf '%s\n' "$s6"
+        return 0
+    fi
+    printf '%s\n' "$s4"
+}
+
 # Версия строки проверки: "факт|подсказка". Подсказка пустая только при успехе;
 # в CLI факт красится жёлтым/зелёным, подсказка — красным (как в эталонном выводе).
+# $3 — метка семьи ("IPv6"), попадает в текст факта.
 z2r_tls_version_parts() {
-    local ver="$1" raw="$2"
+    local ver="$1" raw="$2" fam="${3:-}" label
     local rc code proto time state why fact hint unused
+    label="$ver${fam:+ ($fam)}"
     IFS='|' read -r rc code proto time unused <<< "$raw"
     z2r_tls_version_state "$rc" "$code" state
     if [ "$ver" = "1.2" ]; then
@@ -316,21 +489,28 @@ z2r_tls_version_parts() {
     fi
     hint="Проверьте доступность вручную. Возможно ошибка теста."
     case "$state" in
-        ok|http) fact="Есть ответ по TLS $ver ($why): $proto $code за $time с"; hint="" ;;
+        ok|http) fact="Есть ответ по TLS $label ($why): $proto $code за $time с"; hint="" ;;
         aborted) fact="Проверка остановлена: сайт уже ответил по другой версии TLS"; hint="" ;;
-        dns) fact="Нет ответа по TLS $ver ($why) Домен не разрешается (DNS)." ;;
-        timeout) fact="Нет ответа по TLS $ver ($why) Таймаут ${Z2R_TLS_MAX_TIME}сек." ;;
-        tls) fact="Нет ответа по TLS $ver ($why) Ошибка TLS-рукопожатия." ;;
-        conn) fact="Нет ответа по TLS $ver ($why) Соединение не устанавливается." ;;
-        unsupported) fact="Нет ответа по TLS $ver ($why) Локальный curl не поддерживает эту версию TLS." ;;
-        *) fact="Нет ответа по TLS $ver ($why) curl rc=$rc." ;;
+        noaddr) fact="IPv6: у домена нет AAAA-записи — проверка по IPv6 не выполнялась"; hint="" ;;
+        dns)
+            if [ "$fam" = "IPv6" ]; then
+                fact="IPv6: адрес не получен (нет AAAA-записи или системный DNS не отдаёт v6)."
+            else
+                fact="Нет ответа по TLS $label ($why) Домен не разрешается (DNS)."
+            fi
+            ;;
+        timeout) fact="Нет ответа по TLS $label ($why) Таймаут ${Z2R_TLS_MAX_TIME}сек." ;;
+        tls) fact="Нет ответа по TLS $label ($why) Ошибка TLS-рукопожатия." ;;
+        conn) fact="Нет ответа по TLS $label ($why) Соединение не устанавливается." ;;
+        unsupported) fact="Нет ответа по TLS $label ($why) Локальный curl не поддерживает эту версию TLS." ;;
+        *) fact="Нет ответа по TLS $label ($why) curl rc=$rc." ;;
     esac
     printf '%s|%s\n' "$fact" "$hint"
 }
 
 z2r_tls_version_text() {
     local parts fact hint
-    parts="$(z2r_tls_version_parts "$1" "$2")"
+    parts="$(z2r_tls_version_parts "$1" "$2" "${3:-}")"
     fact="${parts%%|*}"; hint="${parts#*|}"
     if [ -n "$hint" ]; then
         printf '%s %s\n' "$fact" "$hint"
@@ -350,13 +530,13 @@ z2r_tls_download_parts() {
     hint="Проверьте доступность вручную. Возможно ошибка теста."
     case "$state" in
         ok)
-            fact="Данные: получено $size байт за $time с (код $code)"
+            fact="Данные: получено $(ui_bytes_human "$size") за $(ui_seconds_human "$time") (код $code)"
             if [ "$retry" = "retry" ]; then
-                fact="Данные: получено $size байт за $time с (код $code) — со второй попытки, первая оборвалась"
+                fact="Данные: получено $(ui_bytes_human "$size") за $(ui_seconds_human "$time") (код $code) — со второй попытки, первая оборвалась"
             fi
             hint=""
             ;;
-        cut) fact="Данные оборвались: получено $size байт и поток остановился." ;;
+        cut) fact="Данные оборвались: получено $(ui_num_group "$size") байт и поток остановился." ;;
         zero)
             if [ "$code" != "000" ]; then
                 fact="Данные: код $code, 0 байт — сервер не отдал тело ответа."
@@ -417,7 +597,7 @@ z2r_tls_target_verdict() {
         IFS='|' read -r dlrc dlcode dlsize dltime retry unused <<< "$dl"
         dstate="$(z2r_tls_download_state "$dlrc" "$dlcode" "$dlsize")"
         if [ "$dstate" = "cut" ]; then
-            printf 'fail|TLS работает, но поток данных срезается после %s байт - похоже на блокировку «16кб». Проверьте доступность вручную. Возможно ошибка теста.' "$dlsize"
+            printf 'fail|TLS работает, но поток данных срезается после %s байт - похоже на блокировку «16кб». Проверьте доступность вручную. Возможно ошибка теста.' "$(ui_num_group "$dlsize")"
             return
         fi
         if [ "$dstate" = "zero" ] || [ "$dstate" = "fail" ]; then
@@ -504,7 +684,7 @@ z2r_tls_short_result() {
         IFS='|' read -r dlrc dlcode dlsize dltime retry unused <<< "$dl"
         dstate="$(z2r_tls_download_state "$dlrc" "$dlcode" "$dlsize")"
         case "$dstate" in
-            cut) printf 'fail|срез после %s байт\n' "$dlsize"; return ;;
+            cut) printf 'fail|срез после %s байт\n' "$(ui_num_group "$dlsize")"; return ;;
             zero) printf 'fail|тело не приходит\n'; return ;;
             fail) printf 'fail|докачка не началась\n'; return ;;
             ok)
@@ -515,29 +695,29 @@ z2r_tls_short_result() {
                 case "$pref" in
                     both)
                         if [ "$q12" -eq 1 ] && [ "$q13" -eq 1 ]; then
-                            printf 'ok|данные %s байт за %s с\n' "$dlsize" "$dltime"
+                            printf 'ok|данные %s за %s\n' "$(ui_bytes_human "$dlsize")" "$(ui_seconds_human "$dltime")"
                         elif [ "$q12" -eq 1 ]; then
-                            printf 'warn|работает только TLS 1.2, данные %s байт за %s с\n' "$dlsize" "$dltime"
+                            printf 'warn|работает только TLS 1.2, данные %s за %s\n' "$(ui_bytes_human "$dlsize")" "$(ui_seconds_human "$dltime")"
                         else
-                            printf 'warn|работает только TLS 1.3, данные %s байт за %s с\n' "$dlsize" "$dltime"
+                            printf 'warn|работает только TLS 1.3, данные %s за %s\n' "$(ui_bytes_human "$dlsize")" "$(ui_seconds_human "$dltime")"
                         fi
                         ;;
                     12)
                         if [ "$q12" -eq 1 ]; then
-                            printf 'ok|данные %s байт за %s с\n' "$dlsize" "$dltime"
+                            printf 'ok|данные %s за %s\n' "$(ui_bytes_human "$dlsize")" "$(ui_seconds_human "$dltime")"
                         else
-                            printf 'warn|работает только TLS 1.3, данные %s байт за %s с\n' "$dlsize" "$dltime"
+                            printf 'warn|работает только TLS 1.3, данные %s за %s\n' "$(ui_bytes_human "$dlsize")" "$(ui_seconds_human "$dltime")"
                         fi
                         ;;
                     13)
                         if [ "$q13" -eq 1 ]; then
-                            printf 'ok|данные %s байт за %s с\n' "$dlsize" "$dltime"
+                            printf 'ok|данные %s за %s\n' "$(ui_bytes_human "$dlsize")" "$(ui_seconds_human "$dltime")"
                         else
-                            printf 'warn|работает только TLS 1.2, данные %s байт за %s с\n' "$dlsize" "$dltime"
+                            printf 'warn|работает только TLS 1.2, данные %s за %s\n' "$(ui_bytes_human "$dlsize")" "$(ui_seconds_human "$dltime")"
                         fi
                         ;;
                     *)
-                        printf 'ok|данные %s байт за %s с\n' "$dlsize" "$dltime"
+                        printf 'ok|данные %s за %s\n' "$(ui_bytes_human "$dlsize")" "$(ui_seconds_human "$dltime")"
                         ;;
                 esac
                 return
@@ -573,6 +753,7 @@ z2r_tls_version_badge() {
         ok) _z2r_badge_text="$_z2r_badge_label OK $_z2r_badge_btime|ok" ;;
         http) _z2r_badge_text="$_z2r_badge_label $_z2r_badge_code $_z2r_badge_btime|http" ;;
         aborted) _z2r_badge_text="$_z2r_badge_label -|aborted" ;;
+        noaddr) _z2r_badge_text="$_z2r_badge_label -|noaddr" ;;
         *) _z2r_badge_text="$_z2r_badge_label FAIL|fail" ;;
     esac
     if [ "$#" -gt 2 ]; then printf -v "$3" '%s' "$_z2r_badge_text"
@@ -800,60 +981,80 @@ z2r_dns_check_print() {
     echo -e "${color}Итог: $(z2r_dns_series_text "$res")${plain}"
 }
 
+# Печать одной TLS-версии (п.01): факт + красная подсказка при неудаче.
+z2r_tls_print_version() {
+    local ver="$1" raw="$2" fam="${3:-}" parts fact hint st rc code unused
+    IFS='|' read -r rc code unused <<< "$raw"
+    z2r_tls_version_state "$rc" "$code" st
+    case "$st" in
+        ok|http) st="$green" ;;
+        aborted|noaddr) st="${plain}" ;;
+        *) st="$yellow" ;;
+    esac
+    parts="$(z2r_tls_version_parts "$ver" "$raw" "$fam")"
+    fact="${parts%%|*}"; hint="${parts#*|}"
+    if [ -n "$hint" ]; then
+        echo -e "${st}${fact} ${red}${hint}${plain}"
+    else
+        echo -e "${st}${fact}${plain}"
+    fi
+}
+
+z2r_tls_print_download() {
+    local raw="$1" parts fact hint cd dlrc dlcode dlsize unused
+    IFS='|' read -r dlrc dlcode dlsize unused <<< "$raw"
+    case "$(z2r_tls_download_state "$dlrc" "$dlcode" "$dlsize")" in
+        ok) cd="$green" ;;
+        *) cd="$yellow" ;;
+    esac
+    parts="$(z2r_tls_download_parts "$raw")"
+    fact="${parts%%|*}"; hint="${parts#*|}"
+    if [ -n "$hint" ]; then
+        echo -e "${cd}${fact} ${red}${hint}${plain}"
+    else
+        echo -e "${cd}${fact}${plain}"
+    fi
+}
+
 check_access() {
-    local TestURL="$1" out v12 v13 dl parts fact hint c12 c13 cd verdict vcolor
-    local rc12 code12 rc13 code13 dlrc dlcode dlsize unused
-    out="$(z2r_tls_check_target "$TestURL")"
+    local TestURL="$1" out v12 v13 dl v12_6 v13_6 dl_6 verdict vcolor
+    if z2r_ipv6_available; then
+        out="$(z2r_tls_check_target_dual "$TestURL")"
+    else
+        out="$(z2r_tls_check_target "$TestURL")"
+    fi
     v12="$(printf '%s\n' "$out" | sed -n 1p)"
     v13="$(printf '%s\n' "$out" | sed -n 2p)"
     dl="$(printf '%s\n' "$out" | sed -n 3p)"
 
-    IFS='|' read -r rc12 code12 unused <<< "$v12"
-    IFS='|' read -r rc13 code13 unused <<< "$v13"
-    z2r_tls_version_state "$rc12" "$code12" c12
-    case "$c12" in
-        ok|http) c12="$green" ;;
-        aborted) c12="${plain}" ;;
-        *) c12="$yellow" ;;
-    esac
-    parts="$(z2r_tls_version_parts 1.2 "$v12")"
-    fact="${parts%%|*}"; hint="${parts#*|}"
-    if [ -n "$hint" ]; then
-        echo -e "${c12}${fact} ${red}${hint}${plain}"
-    else
-        echo -e "${c12}${fact}${plain}"
-    fi
-
-    z2r_tls_version_state "$rc13" "$code13" c13
-    case "$c13" in
-        ok|http) c13="$green" ;;
-        aborted) c13="${plain}" ;;
-        *) c13="$yellow" ;;
-    esac
-    parts="$(z2r_tls_version_parts 1.3 "$v13")"
-    fact="${parts%%|*}"; hint="${parts#*|}"
-    if [ -n "$hint" ]; then
-        echo -e "${c13}${fact} ${red}${hint}${plain}"
-    else
-        echo -e "${c13}${fact}${plain}"
-    fi
-
+    z2r_tls_print_version 1.2 "$v12"
+    z2r_tls_print_version 1.3 "$v13"
     if [ "$dl" != "skip" ]; then
-        IFS='|' read -r dlrc dlcode dlsize unused <<< "$dl"
-        case "$(z2r_tls_download_state "$dlrc" "$dlcode" "$dlsize")" in
-            ok) cd="$green" ;;
-            *) cd="$yellow" ;;
-        esac
-        parts="$(z2r_tls_download_parts "$dl")"
-        fact="${parts%%|*}"; hint="${parts#*|}"
-        if [ -n "$hint" ]; then
-            echo -e "${cd}${fact} ${red}${hint}${plain}"
-        else
-            echo -e "${cd}${fact}${plain}"
-        fi
+        z2r_tls_print_download "$dl"
     fi
 
-    verdict="$(z2r_tls_target_verdict "$v12" "$v13" "$dl")"
+    if z2r_ipv6_available; then
+        v12_6="$(printf '%s\n' "$out" | sed -n 4p)"
+        v13_6="$(printf '%s\n' "$out" | sed -n 5p)"
+        dl_6="$(printf '%s\n' "$out" | sed -n 6p)"
+        if [ -n "$v12_6" ] && [ "${v12_6%%|*}" != "N" ]; then
+            echo -e "${plain}--- IPv6 ---${plain}"
+            if z2r_ipv6_config_disabled; then
+                echo -e "${yellow}zapret2 не обрабатывает IPv6 (DISABLE_IPV6=1 в config) — проверка выполнена напрямую.${plain}"
+            fi
+            z2r_tls_print_version 1.2 "$v12_6" "IPv6"
+            z2r_tls_print_version 1.3 "$v13_6" "IPv6"
+            if [ "$dl_6" != "skip" ]; then
+                z2r_tls_print_download "$dl_6"
+            fi
+            verdict="$(z2r_tls_verdict_dual "$v12" "$v13" "$dl" "$v12_6" "$v13_6" "$dl_6")"
+        else
+            echo -e "${plain}IPv6: у домена нет AAAA-записи — проверка по v6 не выполнялась.${plain}"
+            verdict="$(z2r_tls_target_verdict "$v12" "$v13" "$dl")"
+        fi
+    else
+        verdict="$(z2r_tls_target_verdict "$v12" "$v13" "$dl")"
+    fi
     case "${verdict%%|*}" in
         ok) vcolor="$green" ;;
         warn) vcolor="$yellow" ;;
@@ -1135,6 +1336,191 @@ z2r_gv_dns_gate() {
     return 0
 }
 
+# Preflight «жив ли googlevideo-кеш вообще» (просьба владельца): на некоторых
+# VPS GGC-узел не отвечает даже на голый IP:443 — там никакая подмена SNI не
+# поможет, а пользователь бьётся со стратегиями вслепую. Один раз перед прогоном
+# резолвим хост кеша системным DNS и стучимся https://IP/ (SNI при этом НЕ
+# отправляем — иначе проверка сама зависит от обхода). Любой HTTP-код
+# (живой GGC на пустой путь отдаёт 301/404) = узел жив; 000 = не отвечает.
+# Семьи: сначала IPv4 (до 3 адресов); если он не ответил — IPv6 (до 2 адресов,
+# когда есть глобальный адрес с маршрутом и AAAA у хоста): живой кеш на VPS
+# может отвечать только по v6 (живой кейс владельца: v4 network_error,
+# v6 media OK). Override Z2R_IPV6_AVAILABLE=0 изолированного прогона здесь
+# нейтрализуем: это прямая диагностика узла рабочим каналом, а не проба.
+# Печатает строку «4|rc|code|time|ip», а когда v4 не ответил — ещё и
+# «6|st|code|time|ip»: rc 0 = отвечает; 1 = не отвечает; 2 = нет публичных
+# адресов;
+# st (v6): 0 = отвечает, 1 = не отвечает, skip = не проверялся (ip = причина:
+# noroute | noaddr). ip — проверенные адреса через запятую.
+z2r_gv_cache_preflight() {
+    local host="$1" parsed v4 v6 ip a6 out code=000 t=0 t0 tried="" rc6=skip code6=000 t6=0 ip6=""
+    case "$host" in http://*|https://*) host="${host#*://}"; host="${host%%/*}" ;; esac
+    host="${host%%:*}"
+    [ -n "$host" ] || { printf '4|2|000|0|\n'; return 0; }
+    # Системный резолвер — тот же, которым ходят медиа-пробы. Шапку ответа
+    # (Server/Address самого резолвера, у systemd-resolved это 127.0.0.53)
+    # отбрасываем: живой кейс — nginx на 0.0.0.0:443 VPS ответил 200 на
+    # «адрес кеша» 127.0.0.53, и preflight ложно прошёл. От ответа шапку во всех
+    # вариантах nslookup (systemd-resolved, busybox, Windows с любым языком
+    # подписей и CRLF) отделяет пустая строка; нет её — берём весь вывод, но
+    # первый адрес в нём всегда адрес резолвера. Второй слой — только публичные
+    # адреса: серые адреса и заглушки (v4 — z2r_gv_dns_split4, v6 — 2000::/3).
+    # stdin nslookup закрываем: в не-терминальных контекстах (скрипт из stdin,
+    # CGI) nslookup может читать поток ввода.
+    parsed="$(nslookup "$host" 2>/dev/null </dev/null | awk '
+        function isip(t,   a, k) {
+            if (t ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+                if (split(t, a, ".") != 4) return 0
+                for (k = 1; k <= 4; k++) if (a[k] + 0 > 255) return 0
+                return 1
+            }
+            if (t ~ /^[0-9a-fA-F:]+$/ && t ~ /:/) return 1
+            return 0
+        }
+        function toks(s,   n, i, t) {
+            sub(/\r$/, "", s); gsub(/[#,;()]/, " ", s)
+            n = split(s, TOK, /[ \t]+/)
+            for (i = 1; i <= n; i++) {
+                t = TOK[i]; sub(/:$/, "", t); sub(/\.$/, "", t)
+                TOKN[i] = (t != "" && isip(t)) ? t : ""
+            }
+            return n
+        }
+        function scan(s,   n, i, t) {
+            n = toks(s)
+            for (i = 1; i <= n; i++) {
+                t = TOKN[i]
+                if (t == "" || (t in seen)) continue
+                seen[t] = 1
+                if (!sep && !res) { res = 1; continue }
+                if (t ~ /\./) v4 = v4 (v4 == "" ? "" : " ") t
+                else if (tolower(t) ~ /^[23][0-9a-f]*:/) v6 = v6 (v6 == "" ? "" : " ") t
+            }
+        }
+        function hasip(s,   n, i) {
+            n = toks(s)
+            for (i = 1; i <= n; i++) if (TOKN[i] != "") return 1
+            return 0
+        }
+        {
+            line[++n] = $0
+            if (!sep && NR > 1 && /^[ \t\r]*$/) sep = n
+        }
+        END {
+            if (n > 0) {
+                start = 1
+                if (sep) {
+                    start = sep + 1
+                    body = 0
+                    for (i = start; i <= n; i++) if (hasip(line[i])) body = 1
+                    if (!body) start = 1
+                }
+                for (i = start; i <= n; i++) scan(line[i])
+            }
+            printf "%s|%s\n", v4, v6
+        }')"
+    v4="$(printf '%s\n' "${parsed%%|*}" | tr ' ' '\n' | z2r_gv_dns_split4 | cut -d'|' -f1)"
+    v6="${parsed#*|}"
+    # Без SNI (curl на голый IP server_name не шлёт), -k: валидного
+    # сертификата для IP не бывает. Короткий таймаут: живой узел отвечает < 1с.
+    # Время меряем сами: %{time_total} у busybox-curl — микросекунды.
+    for ip in $(printf '%s\n' "$v4" | tr ' ' '\n' | head -n 3); do
+        [ -n "$ip" ] || continue
+        tried="${tried:+$tried, }$ip"
+        t0=$(date +%s)
+        out="$(curl -4 -sk -o /dev/null --connect-timeout 3 --max-time 5 \
+            -w '%{http_code}' "https://${ip}/" 2>/dev/null)"
+        code="${out%%|*}"; t=$(( $(date +%s) - t0 ))
+        case "$code" in ''|000) continue ;; esac
+        printf '4|0|%s|%s|%s\n' "$code" "$t" "$ip"
+        return 0
+    done
+    if [ -z "$v4" ] && [ -z "$v6" ]; then
+        printf '4|2|000|0|\n'
+        return 0
+    fi
+    if type z2r_ipv6_available >/dev/null 2>&1 && Z2R_IPV6_AVAILABLE= Z2R_IPV6_STATE= z2r_ipv6_available; then
+        if [ -z "$v6" ]; then
+            rc6=skip; ip6=noaddr
+        else
+            rc6=1
+            for a6 in $(printf '%s\n' "$v6" | tr ' ' '\n' | head -n 2); do
+                [ -n "$a6" ] || continue
+                ip6="${ip6:+$ip6, }$a6"
+                t0=$(date +%s)
+                out="$(curl -6 -sk -o /dev/null --connect-timeout 3 --max-time 5 \
+                    -w '%{http_code}' "https://[$a6]/" 2>/dev/null)"
+                code6="${out%%|*}"; t6=$(( $(date +%s) - t0 ))
+                case "$code6" in ''|000) continue ;; esac
+                rc6=0; ip6="$a6"
+                break
+            done
+        fi
+    else
+        rc6=skip; ip6=noroute
+    fi
+    printf '4|1|000|%s|%s\n6|%s|%s|%s|%s\n' "$t" "$tried" "$rc6" "$code6" "$t6" "$ip6"
+}
+
+# Громкий вердикт preflight в stderr (не ломает контракты orch_ask_*).
+# Строки приходят аргументом либо по stdin (все точки вызова — конвейер за
+# preflight); пустой/битый вывод трактуется как «не удалось определить», но
+# никогда не как «кеш мёртв». rc: 0 = кеш отвечает (v4 или v6), 1 = не отвечает,
+# 2 = определить не удалось.
+z2r_gv_cache_preflight_print() {
+    local line="${1:-}" l v4="" v6="" rc code t ip st code6 t6 ip6 why
+    if [ -z "$line" ]; then
+        [ -t 0 ] || while IFS= read -r l; do line="${line:+$line$'\n'}$l"; done
+    fi
+    while IFS= read -r l; do
+        case "$l" in
+            4\|*) v4="${l#4|}" ;;
+            6\|*) v6="${l#6|}" ;;
+            '') ;;
+            *) v4="$l" ;;
+        esac
+    done <<< "$line"
+    IFS='|' read -r rc code t ip <<< "$v4"
+    case "$rc" in 0|1|2) ;; *) rc=2 ;; esac
+    IFS='|' read -r st code6 t6 ip6 <<< "$v6"
+    case "$rc" in
+        0)
+            echo -e "${green:-}Проверка googlevideo-кеша: ПРОЙДЕНА по IPv4 (${ip}, HTTP ${code} за ${t}с).${plain:-}" >&2
+            return 0
+            ;;
+        2)
+            echo -e "${yellow:-}Проверка googlevideo-кеша: не удалось определить (нет публичного IP у хоста).${plain:-}" >&2
+            return 2
+            ;;
+    esac
+    # v4 не ответил, v6 ответил: кеш жив, видео пойдёт только по IPv6.
+    if [ "$st" = 0 ]; then
+        local v4txt="IPv4 не отвечает"
+        [ -n "$ip" ] || v4txt="IPv4-адресов нет"
+        echo -e "${yellow:-}Проверка googlevideo-кеша: ${v4txt}, IPv6 отвечает (HTTP ${code6} за ${t6}с).${plain:-}" >&2
+        echo "Узел IPv6: ${ip6}. Видео пойдёт только по IPv6." >&2
+        return 0
+    fi
+    case "$st" in
+        skip) case "$ip6" in noaddr) why="не проверялся, нет AAAA-записи у хоста" ;; *) why="не проверялся, нет глобального IPv6-адреса или маршрута" ;; esac ;;
+        *) why="${ip6} — ответа нет" ;;
+    esac
+    echo "" >&2
+    echo -e "${red:-}=================================================================${plain:-}" >&2
+    echo -e "${red:-}  GOOGLEVIDEO-КЕШ НЕ ОТВЕЧАЕТ НА ПРЯМОЙ ЗАПРОС ПО IP:443.${plain:-}" >&2
+    if [ -n "$ip" ]; then
+        echo -e "${red:-}  По IPv4 (${ip}): ответа нет.${plain:-}" >&2
+    else
+        echo -e "${red:-}  По IPv4: адресов нет.${plain:-}" >&2
+    fi
+    echo -e "${red:-}  По IPv6: ${why}.${plain:-}" >&2
+    echo -e "${red:-}  С подменой SNI видео через него не пойдёт — подбирать стратегии${plain:-}" >&2
+    echo -e "${red:-}  googlevideo дальше почти бессмысленно.${plain:-}" >&2
+    echo -e "${red:-}=================================================================${plain:-}" >&2
+    echo "" >&2
+    return 1
+}
+
 # Большая бирюзовая подсказка после ПОЛНОГО краса YouTube (просьба автора):
 # когда ни одна стратегия не открыла youtube, дело почти всегда не в
 # стратегиях, а в залипшем канале/сессиях провайдера — перезагрузка роутера
@@ -1302,12 +1688,22 @@ check_googlevideo_access() {
 }
 
 check_access_list() {
+   local gv_pf_host=""
    if ! check_dns "rutracker.org"; then
       echo -e "${yellow}DNS-проверка завершилась предупреждением, продолжаю остальные тесты.${plain}"
    fi
 
    echo "Проверка доступности youtube.com (YT TCP)"
    check_access "https://www.youtube.com/"
+   # Preflight «жив ли googlevideo-кеш» (по IP:443 без SNI) — ОДИН раз за
+   # пункт 01, до TCP- и QUIC-проверок видео (обе живут в сабшеллах и кеш
+   # процесса не наследуют). Хост кластера — тот же, что у TLS-фолбэка ниже.
+   if type z2r_gv_cache_preflight >/dev/null 2>&1; then
+      gv_pf_host="$(get_yt_cluster_domain 2>/dev/null)" || gv_pf_host=""
+      if [ -n "$gv_pf_host" ]; then
+         z2r_gv_cache_preflight "$gv_pf_host" | z2r_gv_cache_preflight_print || true
+      fi
+   fi
    check_googlevideo_access "${Z2R_MEDIA_DEFAULT_VIDEO_ID:-}"
    # QUIC-проверка видео (профиль 5) — опциональный модуль: на старых
    # бутстрапах quic_media.sh нет, тогда пункт просто отсутствует.

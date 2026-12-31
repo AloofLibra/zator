@@ -1519,8 +1519,11 @@ wireguard_submenu() {
 
 _tls_blob_list_files() {
   # Кандидаты по профилю: TLS — тот же фильтр, что у WebUI (tls_*.bin +
-  # custom_tls.bin); QUIC (профиль 5) — UDP-полезные нагрузки из каталога фейков
-  # (фильтр зеркалит blob_override_file_valid).
+  # custom_tls.bin); QUIC (профиль 5) — UDP-полезные нагрузки из каталога
+  # фейков. Плюс ваши блобы из custom_blob/ («Свои блобы») со значениями
+  # custom_blob/<файл> — у них basename-паттерны не применяются (см.
+  # blob_override_file_valid); зеркалим его же — держать синхронно с ним
+  # и с api_quic_blobs_json/api_state WebUI.
   local profile="${1:-}" f
   local names_quic=(-name 'quic_*.bin' -o -name 'QUIC_*.bin' -o -name 'fake_quic_*.bin' -o -name 'discord_udp_*.bin' -o -name 'wg_initial_fake_*.bin' -o -name 'stun*.bin')
   local names_tls=(-name 'tls_*.bin' -o -name 'custom_tls.bin')
@@ -1540,6 +1543,15 @@ _tls_blob_list_files() {
       find "$Z2R_BLOB_FAKE_DIR" -maxdepth 1 -type f \( "${names_tls[@]}" \) | sort \
         | while IFS= read -r f; do basename "$f"; done
     fi
+  fi
+  # «Свои блобы»: значения custom_blob/<файл>, любые имена (валидация при
+  # выборе — через blob_override_file_valid)
+  if sort -z </dev/null >/dev/null 2>&1; then
+    while IFS= read -r -d '' f; do printf 'custom_blob/%s\n' "$(basename "$f")"; done \
+      < <(find "$Z2R_BLOB_FAKE_DIR/custom_blob" -maxdepth 1 -type f -print0 2>/dev/null | sort -z)
+  else
+    find "$Z2R_BLOB_FAKE_DIR/custom_blob" -maxdepth 1 -type f 2>/dev/null | sort \
+      | while IFS= read -r f; do printf 'custom_blob/%s\n' "$(basename "$f")"; done
   fi
 }
 
@@ -1577,7 +1589,7 @@ _tls_blob_profile_pick_draw() {
 
 tls_blob_profile_pick() {
   local profile="$1" title="$2" cfg="$3"
-  local slot cur cur_display choice i f file first_file last_file
+  local slot cur cur_display choice i f file first_file last_file ans
   local files=()
   local is_quic=0 builtin_idx=0
   [ "$profile" = "5" ] && is_quic=1
@@ -1618,6 +1630,26 @@ tls_blob_profile_pick() {
         echo -e "${yellow}Примените новый config.default: п.5 -> п.7, затем повторите.${plain}"
         pause_enter
         continue
+      fi
+      # «Свои блобы»: basename-паттерны для них не проверяются, поэтому при
+      # QUIC (профиль 5) явно спросим, если файл не похож на UDP-полезную
+      # нагрузку (зеркалит дух запрета fake_default_tls для QUIC).
+      if [ "$is_quic" = "1" ]; then
+        case "$file" in
+          custom_blob/*)
+            case "${file##*/}" in
+              quic_*.bin|QUIC_*.bin|fake_quic_*.bin|discord_udp_*.bin|wg_initial_fake_*.bin|stun*.bin) ;;
+              *)
+                echo -e "${yellow}«${file##*/}» не похож на QUIC/UDP-полезную нагрузку (quic_*/discord_udp_*/wg_initial_fake_*/stun*).${plain}"
+                read -re -p "Всё равно назначить его профилю 5? [y/N]: " ans || ans=""
+                case "$ans" in
+                  y|Y|д|Д) ;;
+                  *) echo "Отменено."; pause_enter; continue ;;
+                esac
+                ;;
+            esac
+            ;;
+        esac
       fi
       if tls_blob_profile_apply_file "$cfg" "$profile" "$file" &&
          blob_override_set "$profile" "$slot"; then
@@ -1668,6 +1700,7 @@ _tls_blob_submenu_draw() {
   submenu_item "$sni_pool_item" "SNI-пул — наборы невинных имён с автосменой"
   submenu_item "$mode_item" "Режим фейков — классика/клоны по профилям"
   submenu_item "$size_item" "Размер клонов — максимальный размер по профилям"
+  submenu_item "$vers_item" "TLS-сигнатура фейков — байт по профилям"
   submenu_item "$blobs_item" "Свои блобы — декларации --blob= (custom_blob)"
   echo ""
   submenu_item "0" "Назад"
@@ -1689,9 +1722,10 @@ tls_blob_submenu() {
     sni_pool_cache_warm
     local sni_item=$((2 + ${#profiles[@]}))
     local sni_pool_item=$((sni_item + 1)) mode_item=$((sni_item + 2))
-    local size_item=$((sni_item + 3)) blobs_item=$((sni_item + 4))
+    local size_item=$((sni_item + 3)) vers_item=$((sni_item + 4))
+    local blobs_item=$((sni_item + 5))
     if [[ ${Z2R_TUI_MODE:-0} == 1 ]]; then
-      tui_select "Блобы, клоны и SNI профилей" "$(_tls_blob_submenu_draw)" '' "${ans:-}" '' '' '' "0 $sni_item $sni_pool_item $mode_item $size_item $blobs_item" || TUI_ANSWER=0
+      tui_select "Блобы, клоны и SNI профилей" "$(_tls_blob_submenu_draw)" '' "${ans:-}" '' '' '' "0 $sni_item $sni_pool_item $mode_item $size_item $vers_item $blobs_item" || TUI_ANSWER=0
       ans=$TUI_ANSWER
     else
       clear -x
@@ -1716,6 +1750,9 @@ tls_blob_submenu() {
         ;;
       "$size_item")
         clone_size_submenu
+        ;;
+      "$vers_item")
+        tls_blob_vers_submenu
         ;;
       "$blobs_item")
         custom_blobs_submenu
@@ -2597,13 +2634,166 @@ clone_size_profile_pick() {
   done
 }
 
+tls_blob_vers_submenu() {
+  local cfg="/opt/zapret2/config"
+  [ ! -f "$cfg" ] && cfg="/opt/zapret2/config.default"
+  local p ans i idx v
+  local profiles=() titles=()
+  while read -r p; do
+    profiles+=("$p")
+    titles+=("$(config_profile_title "$p")")
+  done < <(blob_vers_supported_profiles)
+
+  while true; do
+    clear -x
+    echo -e "${cyan}--- TLS-сигнатура фейков (3-й байт, по профилям) ---${plain}"
+    echo ""
+    echo -e "${yellow}Android/Linux обычно шлют сигнатуру с байтом 03, Windows — с 01.${plain}"
+    echo -e "${yellow}Смена 3-го байта у фейков профиля (файловых блобов и клонов CH)${plain}"
+    echo -e "${yellow}иногда помогает обойти ТСПУ. Штука экспериментальная.${plain}"
+        echo -e "${yellow}«Не задано» — байты файла блоба как есть. Смена требует рестарта (п.2).${plain}"
+    echo ""
+    i=1
+    for idx in "${!profiles[@]}"; do
+      v="$(blob_vers_get "${profiles[$idx]}")"
+      if [ -n "$v" ]; then
+        [ "$v" = "orig" ] && v="исходный пакет" || v="16 03 $v"
+        submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "$v" green
+      else
+        submenu_status_item "$i" "Профиль ${profiles[$idx]} — ${titles[$idx]}" "не задано" yellow
+      fi
+      i=$((i+1))
+    done
+    submenu_item "$i" "Для всех профилей — задать сигнатуру сразу всем"
+    local all_item=$i
+    echo ""
+    submenu_item "0" "Назад"
+    echo ""
+
+    read -re -p "Ваш выбор: " ans || ans=""
+    if [ "$ans" = "0" ] || [ -z "$ans" ]; then
+      return
+    elif [ "$ans" = "$all_item" ]; then
+      tls_blob_vers_all_pick "$cfg"
+    elif ui_is_number_in_range "$ans" 1 "$(( ${#profiles[@]} ))"; then
+      idx=$((ans-1))
+      tls_blob_vers_profile_pick "${profiles[$idx]}" "${titles[$idx]}" "$cfg"
+    else
+      ui_invalid_input
+    fi
+  done
+}
+
+tls_blob_vers_all_pick() {
+  local cfg="$1" choice v
+  while true; do
+    clear -x
+    echo -e "${cyan}--- TLS-сигнатура фейков: все профили сразу ---${plain}"
+    echo ""
+    echo -e "${yellow}Задаёт одну сигнатуру всем TLS-профилям (1/2/3/4/8),${plain}"
+    echo -e "${yellow}перезаписывая индивидуальные настройки. Рестарт (п.2).${plain}"
+    echo ""
+    submenu_item "1" "01 — сигнатура 16 03 01 (так шлёт Windows)"
+    submenu_item "2" "02 — сигнатура 16 03 02"
+    submenu_item "3" "03 — сигнатура 16 03 03 (так шлют Android/Linux)"
+    submenu_item "4" "Чередование 02/03 — динамическая"
+    submenu_item "5" "Не задано — очистить у всех"
+    submenu_item "0" "Назад"
+    echo ""
+
+    read -re -p "Ваш выбор: " choice || choice=""
+    case "$choice" in
+      "0"|"")
+        return
+        ;;
+      [1-5])
+        case "$choice" in
+          1) v="01" ;;
+          2) v="02" ;;
+          3) v="03" ;;
+          4) v="alt" ;;
+          5) v="" ;;
+        esac
+        local p
+        for p in $(blob_vers_supported_profiles); do
+          if [ -n "$v" ]; then blob_vers_set "$p" "$v" || true; else blob_vers_clear "$p"; fi
+        done
+        blob_vers_apply_file "$cfg"
+        echo -e "${green}Сигнатура ${v:-не задано} применена ко всем профилям.${plain}"
+        echo -e "${yellow}Перезапустите zapret2 (пункт 2 меню), чтобы блоб перезагрузился.${plain}"
+        telemetry_notify
+        pause_enter
+        ;;
+      *)
+        ui_invalid_input
+        ;;
+    esac
+  done
+}
+
+tls_blob_vers_profile_pick() {
+  local profile="$1" title="$2" cfg="$3" cur choice v
+  while true; do
+    clear -x
+    cur="$(blob_vers_get "$profile")"
+    echo -e "${cyan}--- Профиль $profile ($title): TLS-сигнатура фейков ---${plain}"
+    echo ""
+    case "$cur" in
+      "") echo -e "${yellow}Сейчас: не задано (как сейчас)${plain}" ;;
+      orig) echo -e "${green}Сейчас: исходный пакет (байты не меняются)${plain}" ;;
+      alt) echo -e "${green}Сейчас: чередование 02/03${plain}" ;;
+      *) echo -e "${green}Сейчас: 16 03 ${cur}${plain}" ;;
+    esac
+    echo ""
+    submenu_item "1" "01 — сигнатура 16 03 01 (так шлёт Windows)"
+    submenu_item "2" "02 — сигнатура 16 03 02"
+    submenu_item "3" "03 — сигнатура 16 03 03 (так шлют Android/Linux)"
+    submenu_item "4" "Чередование 02/03 — динамическая"
+    submenu_item "5" "Не задано — как сейчас"
+    submenu_item "0" "Назад"
+    echo ""
+
+    read -re -p "Ваш выбор: " choice || choice=""
+    case "$choice" in
+      "0"|"")
+        return
+        ;;
+      [1-5])
+        case "$choice" in
+          1) v="01" ;;
+          2) v="02" ;;
+          3) v="03" ;;
+          4) v="alt" ;;
+          5) v="" ;;
+        esac
+        if [ -n "$v" ]; then
+          blob_vers_set "$profile" "$v" || { echo -e "${red}Не удалось сохранить.${plain}"; pause_enter; continue; }
+        else
+          blob_vers_clear "$profile"
+        fi
+        if blob_vers_apply_file "$cfg"; then
+          echo -e "${green}Профиль $profile: сигнатура ${v:-не задано}.${plain}"
+          echo -e "${yellow}Перезапустите zapret2 (пункт 2 меню), чтобы блоб перезагрузился.${plain}"
+          telemetry_notify
+        else
+          echo -e "${red}Не удалось применить к конфигу.${plain}"
+        fi
+        pause_enter
+        ;;
+      *)
+        ui_invalid_input
+        ;;
+    esac
+  done
+}
+
+# --- Draw для clone_size_submenu (ui_menu_read/TUI) ---
 _clone_size_submenu_draw() {
   echo -e "${cyan}--- Размер клон-пакетов (лимит байт по профилям) ---${plain}"
   echo ""
   echo -e "${yellow}Действует в режиме клонов: клон отправляется только целым${plain}"
   echo -e "${yellow}в пределах лимита; клоны больше лимита не шлются — штатный блоб.${plain}"
   echo -e "${yellow}Нет строки = граница ТСПУ 1200 Б. Меняется на лету, рестарт не нужен.${plain}"
-  echo -e "${yellow}Меняется на лету, рестарт zapret2 не нужен.${plain}"
   echo ""
   i=1
   for idx in "${!profiles[@]}"; do
@@ -3432,4 +3622,219 @@ beginner_guide_menu() {
     _beginner_guide_draw
     pause_enter
   fi
+}
+
+# --- П.24: Куки YouTube (авторизация медиа-проверок) ---
+# Куки поднимают запрос к innertube до «залогиненного»: бот-гейт YouTube
+# (LOGIN_REQUIRED/auth_required в проверке профиля 2) пропускает такие чаще —
+# тот же механизм, что cookies-from-browser у yt-dlp. Файл секретный:
+# НЕ входит в z2r_backup_state_files, значения кук не печатаются никогда.
+
+cookies_youtube_print_state() {
+  local cf st mode size mtime
+  cf=$(z2r_media_cookies_file)
+  echo -e "Файл: ${plain}${cf}${plain}"
+  if [ ! -s "$cf" ]; then
+    echo -e "Состояние: ${red}не заданы${plain} (медиа-проверки идут без авторизации, бот-гейт может блокировать)"
+    return 0
+  fi
+  st=$(z2r_media_cookies_parse "$cf") || st="none 0"
+  mode=${st%% *}
+  size=$(wc -c < "$cf" 2>/dev/null | tr -d ' ')
+  mtime=$(ls -l "$cf" 2>/dev/null | awk '{print $6, $7, $8}')
+  case "$mode" in
+    netscape) mode="Netscape cookies.txt" ;;
+    header)   mode="строка Cookie" ;;
+    *)        mode="неопознанный формат" ;;
+  esac
+  case "${st#* }" in
+    1) echo -e "Состояние: ${green}установлены${plain} (формат: $mode, SAPISID: ${green}найден${plain}, $size байт, изменены: $mtime)" ;;
+    *) echo -e "Состояние: ${yellow}установлены частично${plain} (формат: $mode, SAPISID: ${yellow}не найден${plain} — заголовка авторизации не будет, гейт может не пустить)" ;;
+  esac
+}
+
+cookies_youtube_help() {
+  echo -e "${cyan}Как получить куки и что важно знать${plain}"
+  echo '1. Зайдите на youtube.com в браузере под нужным Google-аккаунтом.'
+  echo '2. F12 -> вкладка Network -> обновите страницу (F5).'
+  echo '3. Кликните любой запрос к youtube.com -> Headers -> Request Headers.'
+  echo '4. Найдите строку "Cookie:" и скопируйте её значение ЦЕЛИКОМ (то, что'
+  echo '   после "Cookie: "). Альтернатива — расширение типа Cookie-Editor:'
+  echo '   Export -> Header String или Netscape (файл cookies.txt).'
+  echo '5. Вставьте скопированное в пункт 1 этого меню. Или сохраните файл'
+  echo "   вручную: $(z2r_media_cookies_file), chmod 600."
+  echo ''
+  echo -e "${cyan}Зачем это нужно${plain}"
+  echo 'Проверка профиля 2 (Googlevideo) обращается к API YouTube. Если YouTube'
+  echo 'помечает ваш IP (CGNAT, VPN, «плохой» диапазон), API отвечает'
+  echo 'LOGIN_REQUIRED и проверка показывает auth_required. Залогиненный запрос'
+  echo '(с куками) такой фильтр проходит заметно чаще — это не гарантия, YouTube'
+  echo 'может менять правила, но обычно куки решают.'
+  echo ''
+  echo -e "${red}Безопасность${plain}"
+  echo '- Куки — это полный доступ к аккаунту, как пароль: любой, у кого окажется'
+  echo '  файл или строка, войдёт в аккаунт без пароля и без 2FA.'
+  echo -e "${red}- Используйте ОТДЕЛЬНЫЙ Google-аккаунт, не основной.${plain}"
+  echo '- Не передавайте куки третьим лицам: не выкладывайте в чаты и на форумах,'
+  echo '  не вставляйте в скриншоты и логи, не отдавайте «помогающим». Если куки'
+  echo '  утекли — выйдите из всех сессий аккаунта (Google: Безопасность -> Ваши устройства).'
+  echo ''
+  echo -e "${cyan}Почему куки не попадают в бэкапы zator${plain}"
+  echo 'Бэкапы копируются на другие устройства и хранилища, где файл может лежать'
+  echo 'месяцами. Куки — секрет уровня пароля, поэтому zator осознанно не включает'
+  echo 'их в список файлов бэкапа: после восстановления бэкапа на новом устройстве'
+  echo 'куки устанавливаются заново этим же пунктом меню.'
+}
+
+cookies_youtube_install() (
+  local cf tmpf body line st names firstline
+  cf=$(z2r_media_cookies_file)
+  echo -e "${yellow}Куки — полный доступ к аккаунту. Используйте отдельный Google-аккаунт;${plain}"
+  echo -e "${yellow}чужие куки не вставляйте, значения никому не показывайте.${plain}"
+  echo 'Вставьте СТРОКУ ЗАГОЛОВКА COOKIE целиком — длинную строку из пар'
+  echo 'вида "SID=g...; HSID=...; SAPISID=...; __Secure-1PSID=..." (через "; "),'
+  echo 'или содержимое файла cookies.txt, затем нажмите Enter (один раз).'
+  # Первый read блокирующий (ждём вставку). Дальше дренируем входной буфер:
+  # read -t 0 забирает только УЖЕ готовые строки — весь кусок вставки —
+  # и ни секунды не ждёт. Финальный read завершает последнюю строку без
+  # перевода строки (копия из DevTools его не несёт) или просто подтверждает
+  # пустым Enter: итого вставка + один Enter.
+  body=""
+  line=""
+  IFS= read -r line || true
+  case "$line" in "") echo 'Пусто — отмена.'; return 0 ;; esac
+  body+="${line%$'\r'}"$'\n'
+  while read -t 0 -r line; do
+    case "$line" in "") break ;; esac
+    body+="${line%$'\r'}"$'\n'
+  done
+  line=""
+  IFS= read -re -p "Enter — продолжить: " line || true
+  case "$line" in "") ;; *) body+="${line%$'\r'}"$'\n' ;; esac
+  case "$body" in "") echo 'Пусто — отмена.'; return 0 ;; esac
+  # Терминал/источник может разбить длинную вставку на несколько строк:
+  # Cookie-заголовок семантически одна строка — склеиваем всё обратно, иначе
+  # хвост кук молча терялся (парсер header-режима читает только первую строку).
+  # Netscape-файл (табы в первой строке) многострочный — не трогаем. Если
+  # разрыв упал не на границу пары («; ») — предупреждаем: склейка могла
+  # склеить два токена, итог покажет авто-проверка.
+  firstline=${body%%$'\n'*}
+  case "$firstline" in
+    *$'\t'*) ;;
+    *)
+      case "$body" in
+        *$'\n'*)
+          wrapwarn=""
+          while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            case "$line" in *";"|*"; ") ;; *) wrapwarn=1 ;; esac
+          done <<< "${body%$'\n'}"
+          body=$(printf '%s' "$body" | tr -d '\n\r'); body+=$'\n'
+          [ -z "$wrapwarn" ] || echo -e "${yellow}Вставка пришла в несколько строк и не все разрывы упали на границу пары («; ») — строка склеена; если после этого SAPISID не сработает, скопируйте Cookie целиком одним куском.${plain}"
+          ;;
+        esac
+      ;;
+  esac
+  umask 077
+  tmpf=$(mktemp 2>/dev/null) || return 0
+  trap 'rm -f "$tmpf" 2>/dev/null' EXIT
+  printf '%s' "$body" > "$tmpf"
+  st=$(z2r_media_cookies_parse "$tmpf")
+  case "${st%% *}" in
+    netscape) names=$(awk -F'\t' 'NF>=7 && $6!="" {print $6}' "$tmpf" | sort -u | head -n 14 | tr '\n' ' ') ;;
+    header)   names=$(tr ';,' '\n\n' < "$tmpf" | sed 's/^[[:space:]]*//;s/^Cookie: //;s/[[:space:]].*$//;s/=.*$//' | grep -E '^[A-Za-z0-9_.-]{1,64}$' | sort -u | head -n 14 | tr '\n' ' ') ;;
+    *)        names="" ;;
+  esac
+  if [ -z "$names" ]; then
+    echo ''
+    echo -e "${red}В вставке не найдено ни одной пары имя=значение — записывать нечего.${plain}"
+    echo 'Ожидалась строка заголовка Cookie ЦЕЛИКОМ: длинная строка из пар вида'
+    echo '"SID=...; HSID=...; SAPISID=...; __Secure-1PSID=...", разделённых "; ".'
+    echo 'Похоже, вставлен другой текст (например, только значение одной куки).'
+    echo 'Как взять: youtube.com -> F12 -> Network -> обновить страницу (F5) ->'
+    echo 'кликнуть любой запрос к youtube.com -> Headers -> Request Headers ->'
+    echo 'скопировать значение строки "Cookie:" целиком (всё после "Cookie: ").'
+    echo 'Подробно — пункт 2 этого меню.'
+    return 0
+  fi
+  echo ''
+  echo -e "Формат: ${plain}${st%% *}${plain}; SAPISID: $([ "${st#* }" = 1 ] && echo -e "${green}найден${plain}" || echo -e "${yellow}не найден${plain} — заголовка авторизации не будет")"
+  echo -e "Имена кук (первые 14, только имена, значения не показываются): ${plain}${names:-нет}${plain}"
+  read -re -p "Записать и сразу проверить? (Enter = да, n = нет) " yn
+  case "$yn" in
+    n|N|н|Н) echo 'Отменено.' ;;
+    *)
+      mkdir -p "${cf%/*}" 2>/dev/null
+      if mv -f "$tmpf" "$cf" && chmod 600 "$cf"; then
+        echo -e "${green}Куки записаны: ${cf}${plain}"
+        tmpf=""
+        echo ''
+        cookies_youtube_check
+      else
+        echo -e "${red}Не удалось записать файл.${plain}"
+      fi
+      ;;
+  esac
+)
+
+cookies_youtube_check() (
+  local d vid st rr
+  vid="${Z2R_MEDIA_VIDEO_ID:-$Z2R_MEDIA_DEFAULT_VIDEO_ID}"
+  case "$vid" in
+    https://*) echo 'Прямая ссылка в этой проверке не участвует; используйте п.01.'; return 0 ;;
+  esac
+  d=$(mktemp -d 2>/dev/null) || return 0
+  trap 'rm -rf "$d" 2>/dev/null' EXIT
+  echo "Проверка API YouTube (только резолвер, без загрузки видео: $vid)..."
+  if z2r_media_resolve "$vid" "$d"; then
+    echo -e "${green}API YouTube: OK — бот-гейт пройден, ссылки получены.${plain}"
+  else
+    st=""
+    IFS= read -r st < "$d/status" || st=resolver_error
+    st=${st%%|*}; [ -n "$st" ] || st=resolver_error
+    echo -e "${yellow}API YouTube: $(z2r_media_state_hint "$st").${plain}"
+    if [ -s "$d/status.reason" ]; then
+      IFS= read -r rr < "$d/status.reason"
+      echo -e "${yellow}  reason: ${rr}${plain}"
+    fi
+    [ "$st" = auth_required ] || return 0
+    if [ -s "$(z2r_media_cookies_file)" ]; then
+      echo -e "${yellow}Куки заданы, но гейт всё ещё закрывается — попробуйте обновить куки (перелогин и новые куки) или другой аккаунт.${plain}"
+    else
+      echo -e "${yellow}Куки не заданы — установите их в этом меню или попробуйте позже/другое видео.${plain}"
+    fi
+  fi
+)
+
+cookies_youtube_delete() {
+  local cf
+  cf=$(z2r_media_cookies_file)
+  [ -e "$cf" ] || { echo 'Куки не установлены.'; return 0; }
+  read -re -p "Удалить куки YouTube? (y/N) " yn
+  case "$yn" in
+    y|Y|д|Д) rm -f "$cf" && echo -e "${green}Куки удалены.${plain}" ;;
+    *) echo 'Отменено.' ;;
+  esac
+}
+
+cookies_youtube_submenu() {
+  local choice
+  while true; do
+    echo -e "${cyan}--- YouTube-куки для медиа-проверок (обход бот-проверки) ---${plain}"
+    cookies_youtube_print_state
+    echo -e "${Fcyan}1.${yellow} Установить/заменить куки (вставить из браузера)"
+    echo -e "${Fcyan}2.${yellow} Как получить куки и что важно знать (инструкция)"
+    echo -e "${Fcyan}3.${yellow} Проверить доступ (только API YouTube, без загрузки)"
+    echo -e "${Fcyan}4.${yellow} Удалить куки"
+    echo -e "${Fcyan}0.${yellow} Назад"
+    read -re -p "" choice || return 0
+    case "$choice" in
+      "0"|"") return 0 ;;
+      "1") cookies_youtube_install ;;
+      "2") cookies_youtube_help; pause_enter ;;
+      "3") cookies_youtube_check; pause_enter ;;
+      "4") cookies_youtube_delete ;;
+      *) ui_invalid_input ;;
+    esac
+  done
 }

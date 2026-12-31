@@ -458,15 +458,15 @@ custom_strategies_import_text() {
 # wssize/syndata/tcpseg/multidisorder_legacy и nofake2/nofake4/tls_mod/midhost
 # встречаются только в выводе блокчека; disorder_after бывает и флагом (конфиг),
 # и ключом со значением (блокчек: disorder_after=-1) — потому в обоих списках.
-custom_strategies_primitives_tcp="fake multisplit multidisorder multidisorder_legacy fakeddisorder fakedsplit fakemultisplit fakemultidisorder hostfakesplit syndata wssize tcpseg send tls_client_hello_clone oob pktmod drop http_hostcase http_domcase http_methodeol http_unixeol"
-custom_strategies_primitives_udp="fake send udplen dnsclone drop"
+custom_strategies_primitives_tcp="fake multisplit multidisorder multidisorder_legacy fakeddisorder fakedsplit fakemultisplit fakemultidisorder hostfakesplit syndata wssize tcpseg send tls_client_hello_clone oob pktmod drop http_hostcase http_domcase http_methodeol http_unixeol randfake hostshuffler randstream"
+custom_strategies_primitives_udp="fake send udplen dnsclone drop quicrand"
 
-custom_strategies_keys_tcp="fake_blob fallback host midhost pos seqovl seqovl_pattern sni_first sni_snt_new tcp_seq tcp_ack tcp_ts fake_count wsize scale disorder_after urp char byte spell tcp_flags_unset tcp_flags_set"
-custom_strategies_keys_udp="increment min ipfrag_pos_udp"
+custom_strategies_keys_tcp="fake_blob fallback host midhost pos seqovl seqovl_pattern sni_first sni_snt_new tcp_seq tcp_ack tcp_ts fake_count wsize scale disorder_after urp char byte spell tcp_flags_unset tcp_flags_set snis sni_mode pad_min pad_max rep_min rep_max split_min split_max chunk_min chunk_max frag_min frag_max fake_fool seqovl_min seqovl_max"
+custom_strategies_keys_udp="increment min ipfrag_pos_udp donor snis sni_mode pad_min pad_max dcid_min dcid_max scid_max pn_min pn_max rep_min rep_max"
 custom_strategies_keys_both="blob repeats out_range ip_autottl ip6_autottl ip_ttl ip6_ttl ip_id payload tls_mod pattern"
 
-custom_strategies_flags_tcp="tcp_md5 tcp_nop_del ip6_destopt ip6_hopbyhop ip6_hopbyhop2 ip6_routing ip6_ah disorder_after nofake1 nofake2 nofake3 nofake4 fake_all nodrop tcp_ts_up sni_del"
-custom_strategies_flags_udp="ip6_destopt ip6_hopbyhop ip6_hopbyhop2 ip6_routing ip6_ah"
+custom_strategies_flags_tcp="tcp_md5 tcp_nop_del ip6_destopt ip6_hopbyhop ip6_hopbyhop2 ip6_routing ip6_ah disorder_after nofake1 nofake2 nofake3 nofake4 fake_all nodrop tcp_ts_up sni_del split_rand split_fixed sni_pool shuffle allpayload nofakehost"
+custom_strategies_flags_udp="ip6_destopt ip6_hopbyhop ip6_hopbyhop2 ip6_routing ip6_ah sni_pool nomod"
 custom_strategies_flags_both="badsum ipfrag ipfrag_disorder"
 
 _custom_in_list() {
@@ -653,6 +653,24 @@ _custom_validate_kv() {
   case "$key" in
     repeats|fake_count|tcp_seq|tcp_ack|tcp_ts|increment|min|ipfrag_pos_udp|sni_snt_new|wsize|scale|disorder_after|byte)
       printf '%s' "$val" | grep -Eq '^-?[0-9]+$' || { echo "Ключ $key= ждёт целое число." >&2; return 1; } ;;
+    pad_min|pad_max|rep_min|rep_max|split_min|split_max|chunk_min|chunk_max|frag_min|frag_max|seqovl_min|seqovl_max|dcid_min|dcid_max|scid_max|pn_min|pn_max)
+      # числовые ручки zator-примитивов randfake/hostshuffler/randstream/quicrand:
+      # рандомизаторы молча деградируют через tonumber() or default — ошибку
+      # значения должен ловить валидатор, а не тихий fallback на проде
+      printf '%s' "$val" | grep -Eq '^[0-9]+$' || { echo "Ключ $key= ждёт целое неотрицательное число." >&2; return 1; } ;;
+    donor)
+      # quicrand: единственное значение — real (любое иное тихо означало бы
+      # блоб-режим; явный блоб-режим — просто не указывать donor)
+      [ "$val" = "real" ] || { echo "Ключ donor= поддерживает только real." >&2; return 1; } ;;
+    sni_mode)
+      [ "$val" = "rnd" ] || { echo "Ключ sni_mode= поддерживает только rnd." >&2; return 1; } ;;
+    fake_fool)
+      # hostshuffler: md5 — дефолт, badsum — опция для сетей без нормализации
+      [ "$val" = "badsum" ] || { echo "Ключ fake_fool= поддерживает только badsum (md5 — режим по умолчанию)." >&2; return 1; } ;;
+    snis)
+      # список доменов через запятую (как host=, но списком)
+      printf '%s' "$val" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(,[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)*$' \
+        || { echo "Ключ snis= ждёт домены через запятую (www.google.com,vk.ru)." >&2; return 1; } ;;
     seqovl)
       # число, маркер-позиция (блокчек: seqovl=midsld-1, host+1, sniext)
       # или #имя-блоба — длина блоба (fork apply_arg_prefix: tcpseg:seqovl=#pat)
@@ -700,7 +718,15 @@ _custom_validate_kv() {
     payload)
       printf '%s' "$val" | grep -Eq '^[a-z_,0-9]+$' || { echo "Ключ payload= ждёт список l7-протоколов." >&2; return 1; } ;;
     pos)
-      printf '%s' "$val" | grep -Eq '^[0-9A-Za-z_,+-]+$' || { echo "Ключ pos= ждёт позиции (sniext+1,midsld,...)." >&2; return 1; } ;;
+      printf '%s' "$val" | grep -Eq '^[0-9A-Za-z_,+-]+$' || { echo "Ключ pos= ждёт позиции (sniext+1,midsld,...)." >&2; return 1; }
+      # каждый токен: число или маркер posmarker_names (protocol.c) со смещением.
+      # Живой кейс: nfqws1-маркер midsldoob проходил слабую проверку и валил
+      # стратегию на проде «bad marker list» (lua.c:3389 posmarker_list_parse)
+      local _tok
+      for _tok in $(printf '%s' "$val" | tr ',' ' '); do
+        printf '%s' "$_tok" | grep -Eq '^([+-]?[0-9]+|(abs|host|endhost|sld|midsld|endsld|method|extlen|sniext)([+-][0-9]+)?)$' \
+          || { echo "Ключ pos= содержит неизвестный маркер '$_tok' (валидны: abs,host,endhost,sld,midsld,endsld,method,extlen,sniext ±смещение и число ±N)." >&2; return 1; }
+      done ;;
     host|sni_first)
       printf '%s' "$val" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$' || { echo "Ключ $key= ждёт домен." >&2; return 1; } ;;
   esac

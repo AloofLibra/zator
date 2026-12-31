@@ -25,7 +25,7 @@
 # Модуль необязательный (как youtube_media.sh): старый bootstrap может его
 # не доставить — без него пункт A подбора профиля 5 просто не предлагается.
 
-Z2R_QUIC_PROBE_BYTES_DEFAULT=1048576
+Z2R_QUIC_PROBE_BYTES_DEFAULT=2097152
 Z2R_QUIC_CURL_SIZE_LIMIT=10485760
 
 if ! type z2r_media_prepare >/dev/null 2>&1 \
@@ -255,10 +255,14 @@ z2r_quic_probe() (
     local length mime host expire end rc pid curl_bin ca
     local code ver bytes tcp tls ttfb total speed state reason range_valid
     local url_override="${5:-}" redirects="${6:-2}" config
-    local headers="$dir/quic-headers" metrics="$dir/quic-metrics"
+    # Файловые суффиксы семей: параллельные v4/v6 пробы не должны
+    # перезаписывать метрики и заголовки друг друга.
+    local fam="${Z2R_MEDIA_FAMILY:--4}" fs=""
+    case "$fam" in -6) fs="-v6" ;; esac
+    local headers="$dir/quic-headers$fs" metrics="$dir/quic-metrics$fs"
     case "$kind" in audio|video) ;; *) return 1 ;; esac
     case "$count" in ''|*[!0-9]*) return 1 ;; esac
-    [ "$count" -ge 4096 ] && [ "$count" -le 2097152 ] || return 1
+    [ "$count" -ge 4096 ] && [ "$count" -le 4194304 ] || return 1
     case "$offset" in ''|*[!0-9]*) return 1 ;; esac
     IFS='|' read -r length mime host expire 2>/dev/null < "$dir/$kind.params" || return 1
     # Не скачивать целиком даже короткий поток; диапазон ограничен четвертью.
@@ -273,7 +277,7 @@ z2r_quic_probe() (
     if ca="$(z2r_quic_ca_bundle)"; then export CURL_CA_BUNDLE="$ca"; fi
     # Один владелец EXIT cleanup на всю цепочку перенаправлений.
     trap '{ [ -z "${pid:-}" ] || { kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; }
-        rm -f "$dir/quic-curl.conf" "$headers" "$metrics"; } 2>/dev/null' EXIT
+        rm -f "$dir/quic-curl.conf$fs" "$headers" "$metrics"; } 2>/dev/null' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM HUP
     while :; do
@@ -283,11 +287,11 @@ z2r_quic_probe() (
         if [ -n "$url_override" ]; then
             # Только подписанный redirect CDN; URL по-прежнему не в argv.
             z2r_media_url_valid "$url_override" || return 1
-            config="$dir/quic-curl.conf"
+            config="$dir/quic-curl.conf$fs"
             printf 'url = "%s"\n' "$url_override" > "$config" || return 1
         fi
         # Один curl = новое QUIC-соединение. stderr не должен раскрывать URL.
-        "$curl_bin" -q -4 --noproxy '*' --http3-only -s \
+        "$curl_bin" -q "${Z2R_MEDIA_FAMILY:--4}" --noproxy '*' --http3-only -s \
             --config "$config" -A "$(z2r_quic_probe_ua)" \
             --range "$offset-$end" --max-filesize "$count" --limit-rate 2M \
             --connect-timeout 5 --max-time 15 --speed-limit 1024 --speed-time 10 \
@@ -334,12 +338,12 @@ z2r_quic_probe() (
                 elif [ "$ver" != "3" ]; then
                     reason=not_h3
                 elif [ "$range_valid" = valid ]; then
-                    case "$rc" in 0|18|28|56) state=FAIL; reason=incomplete_transfer ;; esac
+                    case "$rc" in 0|18|23|28|56) state=FAIL; reason=incomplete_transfer ;; esac
                 fi ;;
             000)
                 reason=network_error
                 [ "$rc" != 6 ] || reason=dns_error
-                case "$rc" in 7|18|28|35|52|55|56) state=FAIL ;; esac ;;
+                case "$rc" in 7|18|23|28|35|52|55|56) state=FAIL ;; esac ;;
         esac
         printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
             "$state" "$reason" "$rc" "${ver:-0}" "${code:-000}" "${bytes:-0}" \
@@ -350,21 +354,23 @@ z2r_quic_probe() (
 
 # Одна проверка медиа для ТЕКУЩЕГО лока (стратегию ставит вызывающий):
 # видео с позиции pct (по умолчанию середина), размер Z2R_QUIC_PROBE_BYTES
-# (по доке ≤2МиБ на GET).
+# (дефолт 2 МиБ, потолок 4 МиБ — окно сегментной выдачи).
 # Одна проверка медиа для ТЕКУЩЕГО лока (стратегию ставит вызывающий).
 # key: 1|2|3 — куски подряд от начала ролика (0, count, 2*count);
 # mid — случайная середина; end — случайный кусок ближе к концу.
 # Для честного сравнения стратегий позиции mid/end фиксируются на ВЕСЬ прогон
 # (Z2R_QUIC_MID_PCT / Z2R_QUIC_END_PCT задаёт перебор; без них — своя
-# случайная на каждый вызов). Размер куска = Z2R_QUIC_PROBE_BYTES (по доке
-# ≤2МиБ, не более четверти потока). Z2R_QUIC_JITTER — случайное смещение
+# случайная на каждый вызов). Размер куска = Z2R_QUIC_PROBE_BYTES (дефолт
+# 2 МиБ, потолок 4 МиБ; живые измерения 12.21: 4-8 МиБ одним потоком без
+# резки, потолок из окна выдачи — «кусок 3» читает до 3×S ≤ 2×deep_max).
+# Z2R_QUIC_JITTER — случайное смещение
 # ±N% от куска на каждую пробу (0 — детерминированно).
 z2r_quic_check() {
     local key="${1:-1}" count="${Z2R_QUIC_PROBE_BYTES:-$Z2R_QUIC_PROBE_BYTES_DEFAULT}" row
-    local length mime host expire jitter span offset max_off pct
+    local length mime host expire jitter span offset max_off pct deep_max
     case "$key" in 1|2|3|mid|end) ;; *) key=1 ;; esac
     case "$count" in ''|*[!0-9]*) count="$Z2R_QUIC_PROBE_BYTES_DEFAULT" ;; esac
-    [ "$count" -ge 4096 ] && [ "$count" -le 2097152 ] || count="$Z2R_QUIC_PROBE_BYTES_DEFAULT"
+    [ "$count" -ge 4096 ] && [ "$count" -le 4194304 ] || count="$Z2R_QUIC_PROBE_BYTES_DEFAULT"
     if [ "${Z2R_MEDIA_READY:-0}" != 1 ] || [ -z "${Z2R_MEDIA_DIR:-}" ]; then
         printf 'UNKNOWN|resolver_unavailable|0|0|000|0|0|0|0|0|0\n'; return 0
     fi
@@ -375,6 +381,15 @@ z2r_quic_check() {
     case "$length" in ''|*[!0-9]*) length=0 ;; esac
     [ "$length" -gt 0 ] || { printf 'UNKNOWN|invalid_params|0|0|000|0|0|0|0|0|0\n'; return 0; }
     [ "$count" -le $((length / 4)) ] || count=$((length / 4))
+    # Потолок куска согласован с окном выдачи (deep_max): «кусок 3» читает
+    # до 3×S, весь план должен оставаться внутри 2×deep_max (~16 МиБ зелёной
+    # зоны сегментной выдачи). deep_max=0 — кап выкл, размером владеет юзер.
+    deep_max="${Z2R_MEDIA_DEEP_MAX_BYTES:-8388608}"
+    case "$deep_max" in ''|*[!0-9]*) deep_max=8388608 ;; esac
+    if [ "$deep_max" -gt 0 ] && [ "$count" -gt $((deep_max * 2 / 3)) ]; then
+        count=$((deep_max * 2 / 3))
+        [ "$count" -ge 4096 ] || count=4096
+    fi
     case "$key" in
         1) offset=0 ;;
         2) offset="$count" ;;
@@ -400,6 +415,21 @@ z2r_quic_check() {
         offset=$((offset + (RANDOM % (2 * span + 1)) - span))
     fi
     [ "$offset" -lt 0 ] && offset=0
+    # Глубина mid/end ограничена (Z2R_MEDIA_DEEP_MAX_BYTES, 0 = кап выкл).
+    # Живые измерения 12.21 (URL VISIONOS, поток 12.6 ГБ, TCP и QUIC ОДИНАКОВО):
+    # подписанный URL обслуживает только первые ~16-24 МиБ — сегментная схема
+    # выдачи; дальше 503 (24-48 МиБ), с ~64 МиБ 403. Сессия/счётчик запросов
+    # ни при чём (после 13+ запросов низкие смещения стабильно 206). Все
+    # стратегии одинаково жёлтые — позицию знает только CDN, не канал.
+    # 8 МиБ = mid, 16 МиБ = end — проверенная зелёная зона; end вдвое глубже
+    # mid, чтобы позиции не совпадали под капом.
+    if [ "$deep_max" -gt 0 ]; then
+        case "$key" in
+            mid) [ "$offset" -gt "$deep_max" ] && offset="$deep_max" ;;
+            # end ≤ 2×deep_max − count: чтение конца целиком внутри окна
+            end) [ "$offset" -gt $((deep_max * 2 - count)) ] && offset=$((deep_max * 2 - count)) ;;
+        esac
+    fi
     max_off=$((length - count))
     [ "$offset" -gt "$max_off" ] && offset=$max_off
     row=$(z2r_quic_probe "$Z2R_MEDIA_DIR" video "$count" "$offset") \
@@ -478,7 +508,7 @@ z2r_quic_single_round() {
         label="$(_z2r_quic_pos_label "$key")"
         [ "$i" = 0 ] || _z2r_quic_attempt_pause
         i=$((i + 1))
-        if [ -t 2 ]; then
+        if [ -t 2 ] && [ "${_Z2R_QUIC_ANIM:-1}" != 0 ]; then
             printf '\r\033[K[%s] проба %d/5 (%s)...' "$s" "$i" "$label" >&2
         fi
         row="$(z2r_quic_check "$key")" || row=""
@@ -494,7 +524,7 @@ EOF
             ok_n=$((ok_n + 1))
             speed_sum="$(awk -v a="$speed_sum" -v b="$sp" 'BEGIN{printf "%.0f", a + b}')"
             ok_positions="${ok_positions}${ok_positions:+, }${label}"
-            if [ -t 2 ]; then
+            if [ -t 2 ] && [ "${_Z2R_QUIC_ANIM:-1}" != 0 ]; then
                 printf '\r\033[K[%s] проба %d/5 (%s): OK, %s МБ/с' \
                     "$s" "$i" "$label" "$(_z2r_quic_speed_mbps "$sp")" >&2
             fi
@@ -503,7 +533,7 @@ EOF
             fail_details="${fail_details}${fail_details:+, }${label} — ${mark}"
             [ -n "$re_first" ] || re_first="$re"
             re_last="$re"
-            if [ -t 2 ]; then
+            if [ -t 2 ] && [ "${_Z2R_QUIC_ANIM:-1}" != 0 ]; then
                 printf '\r\033[K[%s] проба %d/5 (%s): %s' "$s" "$i" "$label" "$mark" >&2
             fi
         fi
@@ -520,10 +550,69 @@ EOF
             "$speed_sum" "$ok_n" "$total" "$ok_positions" "$fail_details" \
             "$(_z2r_quic_speed_mbps "$(awk -v s="$speed_sum" -v n="$ok_n" 'BEGIN{printf "%.0f", s / n}')")")"
     fi
-    [ -t 2 ] && printf '\r\033[K' >&2
+    [ -t 2 ] && [ "${_Z2R_QUIC_ANIM:-1}" != 0 ] && printf '\r\033[K' >&2
     printf '%s\n' "$out"
     return 0
 }
+
+_z2r_quic_rank() {
+    case "$1" in
+        green) echo 3 ;;
+        warn) echo 2 ;;
+        unknown) echo 1 ;;
+        *) echo 0 ;;
+    esac
+}
+
+_z2r_quic_tok_word() {
+    case "$1" in
+        green) echo ok ;;
+        warn) echo warn ;;
+        unknown) echo unk ;;
+        skip) echo "" ;;
+        *) echo held ;;
+    esac
+}
+
+# Обе семьи параллельно (ждётся одновременно, не суммой): вывод — две строки
+# "4|token|speed|short" и "6|token|speed|short"; "6|skip|0|" когда v6 не
+# проверялся (нет v6/AAAA). Анимация проб живёт только у v4-раунда.
+z2r_quic_round_dual() (
+    local s="$1" gh aaaa tdir out4 out6 p6
+    gh=""
+    if [ -n "${Z2R_MEDIA_DIR:-}" ] && [ -s "${Z2R_MEDIA_DIR}/video.params" ]; then
+        IFS='|' read -r _ _ gh _ < "${Z2R_MEDIA_DIR}/video.params" 2>/dev/null || gh=""
+    fi
+    # Нет детектора (модуль без netcheck) или v6 недоступен — только v4.
+    if ! type z2r_ipv6_available >/dev/null 2>&1 || ! z2r_ipv6_available; then
+        out4="$(Z2R_MEDIA_FAMILY=-4 z2r_quic_single_round "$s")" || out4=""
+        printf '4|%s\n6|skip|0|\n' "${out4:-cancelled|0|}"
+        return 0
+    fi
+    if [ -n "$gh" ]; then
+        aaaa=2
+        if type z2r_ipv6_aaaa >/dev/null 2>&1; then
+            if z2r_ipv6_aaaa "$gh"; then aaaa=0; else aaaa=$?; fi
+        fi
+        if [ "$aaaa" = "1" ]; then
+            out4="$(Z2R_MEDIA_FAMILY=-4 z2r_quic_single_round "$s")" || out4=""
+            printf '4|%s\n6|skip|0|\n' "${out4:-cancelled|0|}"
+            return 0
+        fi
+    fi
+    tdir="$(mktemp -d "${TMPDIR:-/tmp}/z2r-quic-dual.XXXXXX")" || return 1
+    trap 'rm -rf "$tdir"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
+    ( Z2R_MEDIA_FAMILY=-6 _Z2R_QUIC_ANIM=0 z2r_quic_single_round "$s" ) \
+        > "$tdir/v6" 2>/dev/null </dev/null &
+    p6=$!
+    out4="$(Z2R_MEDIA_FAMILY=-4 z2r_quic_single_round "$s")" || out4=""
+    wait "$p6" 2>/dev/null || true
+    out6="$(cat "$tdir/v6" 2>/dev/null)" || out6=""
+    printf '4|%s\n' "${out4:-cancelled|0|}"
+    printf '6|%s\n' "${out6:-cancelled|0|}"
+)
 
 # Вердикт одной стратегии: Z2R_QUIC_ROUNDS повторов полного круга проб
 # (1..5, по умолчанию 1), один за другим по той же стратегии — больше
@@ -540,13 +629,31 @@ z2r_quic_strategy_verdict() {
     [ "$rounds" -ge 1 ] || rounds=1
     [ "$rounds" -le 5 ] || rounds=5
     local r out token rest speed short
-    local n_g=0 n_w=0 n_u=0 n_h=0 sum_speed=0
+    local n_g=0 n_w=0 n_u=0 n_h=0 sum_speed=0 n_win6=0
     local last_token="" last_short="" disp
+    local r4 r6 t4 t6 win fam w4 w6
     for ((r = 1; r <= rounds; r++)); do
-        out="$(z2r_quic_single_round "$s")" || out=""
-        token="${out%%|*}"; rest="${out#*|}"; speed="${rest%%|*}"; short="${rest#*|}"
-        if [ "$token" = "cancelled" ] || [ -z "$out" ]; then
+        out="$(z2r_quic_round_dual "$s")" || out=""
+        r4="$(printf '%s\n' "$out" | sed -n 1p)"; r4="${r4#4|}"
+        r6="$(printf '%s\n' "$out" | sed -n 2p)"; r6="${r6#6|}"
+        t4="${r4%%|*}"; t6="${r6%%|*}"
+        if [ -z "$out" ] || [ "$t4" = "cancelled" ] || [ "$t6" = "cancelled" ]; then
             printf 'cancelled|0|\n'; return 0
+        fi
+        # Победитель круга: ранг вердикта, при равенстве — v4.
+        if [ "$t6" != "skip" ] && [ "$(_z2r_quic_rank "$t6")" -gt "$(_z2r_quic_rank "$t4")" ]; then
+            win="$r6"; fam="6"
+        else
+            win="$r4"; fam="4"
+        fi
+        token="${win%%|*}"; rest="${win#*|}"; speed="${rest%%|*}"; short="${rest#*|}"
+        if [ "$t6" != "skip" ]; then
+            w4="$(_z2r_quic_tok_word "$t4")"; w6="$(_z2r_quic_tok_word "$t6")"
+            if [ "$fam" = "6" ]; then
+                short="$short (IPv6; v4 $w4)"
+            else
+                short="$short (v6 $w6)"
+            fi
         fi
         case "$token" in
             green)   n_g=$((n_g + 1)) ;;
@@ -554,6 +661,7 @@ z2r_quic_strategy_verdict() {
             unknown) n_u=$((n_u + 1)) ;;
             *)       token="held"; n_h=$((n_h + 1)) ;;
         esac
+        [ "$fam" = "6" ] && n_win6=$((n_win6 + 1))
         sum_speed="$(awk -v a="$sum_speed" -v b="$speed" 'BEGIN{printf "%.0f", a + b}')"
         last_token="$token"; last_short="$short"
         if [ "$rounds" -gt 1 ]; then
@@ -570,9 +678,10 @@ z2r_quic_strategy_verdict() {
         if [ "$rounds" = 1 ]; then
             printf 'green|%s|%s\n' "$sum_speed" "$last_short"
         else
-            printf 'green|%s|все %d повтора зелёные, в среднем %s МБ/с\n' \
+            printf 'green|%s|все %d повтора зелёные, в среднем %s МБ/с%s\n' \
                 "$sum_speed" "$rounds" \
-                "$(_z2r_quic_speed_mbps "$(awk -v s="$sum_speed" -v n="$((rounds * 5))" 'BEGIN{printf "%.0f", s / n}')")"
+                "$(_z2r_quic_speed_mbps "$(awk -v s="$sum_speed" -v n="$((rounds * 5))" 'BEGIN{printf "%.0f", s / n}')")" \
+                "$([ "$n_win6" = "$rounds" ] && echo ' (IPv6)' || echo '')"
         fi
     elif [ "$n_g" -gt 0 ]; then
         printf 'warn|%s|зелёных повторов %d/%d (смотри детали выше)\n' "$sum_speed" "$n_g" "$rounds"
@@ -750,6 +859,17 @@ z2r_quic_sweep_run() {
     # разные места, внутри прогона честное сравнение стратегий (и повторов).
     local mid_pct=$((25 + (RANDOM % 51))) end_pct=$((87 + (RANDOM % 14)))
     Z2R_QUIC_MID_PCT="$mid_pct" Z2R_QUIC_END_PCT="$end_pct"
+    # Честная приписка: на гигабайтных потоках кап глубины срезает позиции
+    # mid/end (см. z2r_quic_check) — «середина 69%» уже не доезжает до 69%.
+    local deep_note="" deep_max="${Z2R_MEDIA_DEEP_MAX_BYTES:-8388608}" vlen=0 _vrest=""
+    case "$deep_max" in ''|*[!0-9]*) deep_max=8388608 ;; esac
+    if [ "$deep_max" -gt 0 ] && [ -s "$Z2R_MEDIA_DIR/video.params" ]; then
+        IFS='|' read -r vlen _vrest < "$Z2R_MEDIA_DIR/video.params" 2>/dev/null || vlen=0
+        case "$vlen" in ''|*[!0-9]*) vlen=0 ;; esac
+        # mid зажимается, когда максимум 75% длины выходит за кап (vlen > 4/3 капа)
+        [ "$vlen" -gt $((deep_max * 4 / 3)) ] && \
+            deep_note="; глубина сер./кон. ограничена $((deep_max / 1048576))/$((deep_max / 524288)) МиБ"
+    fi
 
     local green_list="" warn_list="" green_stats="" warn_stats=""
     local n_green=0 n_warn=0 n_unknown=0 n_held=0
@@ -757,7 +877,7 @@ z2r_quic_sweep_run() {
     local interrupted_flag=0 svc_was_running=0 prev
     prev="$(orch_locked_state_get 5 udp)"
 
-    echo -e "${cyan}QUIC-перебор: стратегии 1-${max} (${max} шт., примерно $((max * (settle_sec + rounds * 5 * (5 + attempt_pause) + pause_sec))) сек, 5 проб на стратегию: 3 куска от начала + случайная середина (${mid_pct}%) + случайный конец (${end_pct}%)${rounds_txt}, паузы ${settle_sec}/${pause_sec} сек). Ctrl+C - прервать.${plain}"
+    echo -e "${cyan}QUIC-перебор: стратегии 1-${max} (${max} шт., примерно $((max * (settle_sec + rounds * 5 * (5 + attempt_pause) + pause_sec))) сек, 5 проб на стратегию: 3 куска от начала + случайная середина (${mid_pct}%) + случайный конец (${end_pct}%)${deep_note}${rounds_txt}, паузы ${settle_sec}/${pause_sec} сек). Ctrl+C - прервать.${plain}"
     local had_e=0
     case "$-" in *e*) had_e=1 ;; esac
     set +e
@@ -890,12 +1010,13 @@ z2r_quic_sweep_run() {
 # Цветная строка вердикта для ручного подбора (тот же формат, что в переборе).
 # Пустой/отменённый вердикт — проверка прервана.
 z2r_quic_print_verdict() {
-    local s="$1" verdict="$2"
+    local s="$1" verdict="$2" label="${3:-}" qlabel=""
     local token rest speed short color disp
     token="${verdict%%|*}"
     rest="${verdict#*|}"; speed="${rest%%|*}"; short="${rest#*|}"
+    [ -n "$label" ] && qlabel=" $label"
     if [ -z "$verdict" ] || [ "$token" = "cancelled" ]; then
-        echo -e "${yellow}  QUIC: проверка прервана.${plain}"
+        echo -e "${yellow}  QUIC${qlabel}: проверка прервана.${plain}"
         return 0
     fi
     case "$token" in
@@ -904,7 +1025,7 @@ z2r_quic_print_verdict() {
         unknown) color="$yellow";  disp="UNKNOWN" ;;
         *)       color="$red";     disp="HELD" ;;
     esac
-    printf '%b  QUIC: %b%s%b %b%s%b\n' "${plain}" "$color" "$disp" "$plain" "$color" "$short" "$plain"
+    printf '%b  QUIC%s: %b%s%b %b%s%b\n' "${plain}" "$qlabel" "$color" "$disp" "$plain" "$color" "$short" "$plain"
     return 0
 }
 
@@ -951,8 +1072,15 @@ z2r_quic_access_check() (
     fi
     # Лок не меняем: проба идёт текущей стратегией профиля 5 (то, что юзер
     # реально живёт с прямо сейчас). «01» — только метка в stderr-анимации.
-    verdict="$(z2r_quic_single_round "01")" || verdict=""
-    z2r_quic_print_verdict "01" "$verdict"
+    verdicts="$(z2r_quic_round_dual "01")" || verdicts=""
+    r4="$(printf '%s\n' "$verdicts" | sed -n 1p)"; r4="${r4#4|}"
+    r6="$(printf '%s\n' "$verdicts" | sed -n 2p)"; r6="${r6#6|}"
+    if [ -n "$r4" ] && [ "${r4%%|*}" != "skip" ]; then
+        z2r_quic_print_verdict "01" "$r4" "v4"
+    fi
+    if [ -n "$r6" ] && [ "${r6%%|*}" != "skip" ]; then
+        z2r_quic_print_verdict "01" "$r6" "v6"
+    fi
     return 0
 )
 
@@ -1034,6 +1162,13 @@ _z2r_quic_trial() (
         echo -e "${yellow}Медиа UNKNOWN (${reason}): проверка видео недоступна.${plain}" >&2
         z2r_quic_offer_blind || :
         return 0
+    fi
+    # Preflight «жив ли googlevideo-кеш» (по IP:443 без SNI) — один раз перед
+    # прогоном, тем же хостом, что и медиа-пробы. Прогон не останавливаем.
+    if type z2r_gv_cache_preflight >/dev/null 2>&1; then
+        gh=""
+        IFS='|' read -r _ _ gh _ < "${Z2R_MEDIA_DIR}/video.params" 2>/dev/null || gh=""
+        [ -z "$gh" ] || z2r_gv_cache_preflight "$gh" | z2r_gv_cache_preflight_print >&2 || :
     fi
     # DNS-гейт googlevideo: мусорный резолв — громкое предупреждение перед
     # прогоном (проба и так честно отчитается DNS-ошибкой, предупреждение

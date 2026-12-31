@@ -12,9 +12,24 @@ EXEDIR=$(dirname "$SCRIPT")
 ZAPRET_BASE=$(readlink -f "$EXEDIR/../..")
 . "$EXEDIR/functions"
 
+# Метки для z2r (docs/KEENETIC_HOOK_PLAN.md) :
+#   Z2R_INIT_API=1 — init самодостаточен для zator : bind-fix, модули ядра
+#   Keenetic, линейный contains, start-fw4/6. Нативный init форка несёт ту же
+#   метку, и тогда z2r его не заменяет. Здесь метка нужна обязательно : иначе
+#   на сборках official оверлей не отличить от нативного init и синхронизация
+#   зациклится. Номер растёт только вместе с релизом форка.
+#   ZAPRET2_FW_FAMILY_API=1 — init знает ZAPRET_FW_FAMILY и start-fw4/6 ;
+#   ndm-хук читает строку и восстанавливает одно семейство. На сборках
+#   official common/ipt.sh переменную не знает, и start-fw4 делает полный
+#   apply — это тот же результат, только без выигрыша.
+Z2R_INIT_API=1
+ZAPRET2_FW_FAMILY_API=1
+
 # z2r: оверрайды апстримных contains и run_daemon — см. AGENTS.md (High-Risk Areas).
+# Пустая подстрока — «не содержит», как у upstream (шаблон *""* всегда верен).
 contains()
 {
+	[ -n "$2" ] || return 1
 	case "$1" in
 		*"$2"*) return 0 ;;
 	esac
@@ -131,7 +146,15 @@ do_start()
         if insmod /lib/modules/$(uname -r)/xt_multiport.ko &> /dev/null; then
 			echo "xt_multiport.ko loaded"
         else
-			echo -e "\033[0;31mCannot find xt_multiport.ko kernel module, this make some problems. Or not.\033[0m"
+			# стандартный конфиг собирает порт-сеты в ipset и multiport не
+			# использует : на него могут ссылаться только скрипты custom.d
+			# (примеры 50-discord-media, 40-webserver, 50-nfqws-ipset).
+			# в прошивке KeeneticOS модуля нет (едет с компонентом ОС
+			# «Модули ядра для Netfilter»), поэтому молчим, пока custom.d
+			# реально не ссылается на multiport
+			if [ -d "$EXEDIR/init.d/custom.d" ] && grep -qrs multiport "$EXEDIR/init.d/custom.d" 2>/dev/null; then
+				echo -e "\033[0;31mCannot find xt_multiport.ko kernel module, this make some problems. Or not.\033[0m"
+			fi
         fi
 	fi
      
@@ -183,6 +206,19 @@ case "$1" in
 	start-fw|start_fw)
 		zapret_apply_firewall
 		;;
+
+	# z2r: apply одного семейства (ZAPRET_FW_FAMILY, common/ipt.sh форка) :
+	# ndm-хук восстанавливает только семейство, потерявшее правила
+	start-fw4|start_fw4)
+		ZAPRET_FW_FAMILY=4
+		zapret_apply_firewall
+		;;
+
+	start-fw6|start_fw6)
+		ZAPRET_FW_FAMILY=6
+		zapret_apply_firewall
+		;;
+
 	stop-fw|stop_fw)
 		zapret_unapply_firewall
 		;;
@@ -215,7 +251,7 @@ case "$1" in
 		
   *)
 	N=/etc/init.d/$NAME
-	echo "Usage: $N {start|stop|restart|start-fw|stop-fw|restart-fw|start-daemons|stop-daemons|restart-daemons|reload-ifsets|list-ifsets|list-table}" >&2
+	echo "Usage: $N {start|stop|restart|start-fw|start-fw4|start-fw6|stop-fw|restart-fw|start-daemons|stop-daemons|restart-daemons|reload-ifsets|list-ifsets|list-table}" >&2
 	exit 1
 	;;
 esac

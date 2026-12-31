@@ -137,7 +137,50 @@ orch_profile_try() {
     fi
 }
 
+# Дополнительный хост проверки профиля (аватарки/постеры YT): сам сайт может
+# открываться, а соседний хост того же списка — нет (другой SNI, ТСПУ пропускает
+# его иначе). Источник: env Z2R_PROFILE_EXTRA_URL_<N> > строка в check_extra.tsv
+# (profile<TAB>url) > встроенный дефолт; «-» в tsv выключает проверку.
+Z2R_PROFILE_EXTRA_DEFAULT_1='https://yt3.ggpht.com/yti/ANjgQV9XnNfBrrLyFPrYhPNTC9xkDdgISTqBCdX5DtVkgd8=s88-c-k-c0x00ffffff-no-rj'
+orch_profile_extra_url() {
+    local profile="$1" var def url=""
+    var="Z2R_PROFILE_EXTRA_URL_${profile}"; def="Z2R_PROFILE_EXTRA_DEFAULT_${profile}"
+    url="${!var:-}"
+    if [ -z "$url" ] && [ -f "$ORCH_DIR/check_extra.tsv" ]; then
+        url="$(awk -F'\t' -v p="$profile" '$1==p {u=$2} END{print u}' "$ORCH_DIR/check_extra.tsv" 2>/dev/null)" || url=""
+    fi
+    url="${url:-${!def:-}}"
+    url="${url%$'\r'}"
+    case "$url" in https://*) printf '%s\n' "$url" ;; *) return 1 ;; esac
+}
+
+# tok|текст — доп. хост проверяется тем же движком, зелёная любая семья.
+orch_extra_verdict() {
+    local url="$1" pref="${2:-any}" out v12 v13 dl v12_6 v13_6 dl_6
+    if z2r_ipv6_available; then
+        out="$(z2r_tls_check_target_dual "$url")" || return 1
+        { IFS= read -r v12; IFS= read -r v13; IFS= read -r dl; IFS= read -r v12_6; IFS= read -r v13_6; IFS= read -r dl_6; } <<< "$out"
+        if [ -n "$v12_6" ] && [ "${v12_6%%|*}" != "N" ]; then
+            z2r_tls_short_result_dual "$v12" "$v13" "$dl" "$v12_6" "$v13_6" "$dl_6" "$pref"
+        else
+            z2r_tls_short_result "$v12" "$v13" "$dl" "$pref"
+        fi
+    else
+        out="$(z2r_tls_check_target "$url")" || return 1
+        { IFS= read -r v12; IFS= read -r v13; IFS= read -r dl; } <<< "$out"
+        z2r_tls_short_result "$v12" "$v13" "$dl" "$pref"
+    fi
+}
+
+orch_profile_extra_host() {
+    local h="${1#*://}"
+    h="${h%%/*}"
+    printf '%s\n' "$h"
+}
+
 # Общий пошаговый цикл; GV-контекст добавляет только один кеш на всю серию.
+# Без программной паузы: каждое переключение и так ждёт ответа человека
+# («1 - сохранить, 0 - отмена, Enter - далее»), пауза нужна только автопрогону.
 _orch_profile_manual_sweep() {
     for p in $proto_list; do
         prev_map["$p"]="$(orch_locked_state_get "$profile" "$p")"
@@ -164,16 +207,27 @@ _orch_profile_manual_sweep() {
             check_googlevideo_access "$Z2R_MEDIA_VIDEO_ID"
         elif [ "$profile" = 5 ] && [ "${Z2R_MEDIA_READY:-0}" = 1 ] \
             && type z2r_quic_single_round >/dev/null 2>&1; then
-            # Ручная QUIC-проверка: тот же круг из 5 проб, что и в переборе.
+            # Ручная QUIC-проверка: тот же круг из 5 проб, что и в переборе,
+            # обе семьи параллельно — отдельные строки v4/v6.
             _z2r_quic_settle
-            local quic_verdict
-            quic_verdict="$(z2r_quic_single_round "$s")" || quic_verdict=""
+            local quic_verdicts q4 q6
+            quic_verdicts="$(z2r_quic_round_dual "$s")" || quic_verdicts=""
+            q4="$(printf '%s\n' "$quic_verdicts" | sed -n 1p)"; q4="${q4#4|}"
+            q6="$(printf '%s\n' "$quic_verdicts" | sed -n 2p)"; q6="${q6#6|}"
             if type z2r_quic_print_verdict >/dev/null 2>&1; then
-                z2r_quic_print_verdict "$s" "$quic_verdict"
+                [ -n "$q4" ] && [ "${q4%%|*}" != "skip" ] && z2r_quic_print_verdict "$s" "$q4" "v4"
+                [ -n "$q6" ] && [ "${q6%%|*}" != "skip" ] && z2r_quic_print_verdict "$s" "$q6" "v6"
             fi
         elif [ -n "$test_url" ]; then
             echo "Проверка доступа: $test_url"
             check_access "$test_url"
+            # Доп. хост профиля (аватарки): отдельная строка вердикта под
+            # основной проверкой — у пользователя виден оба хоста.
+            local extra_url
+            if extra_url="$(orch_profile_extra_url "$profile" 2>/dev/null)"; then
+                echo "Доп. хост: $(orch_profile_extra_host "$extra_url")"
+                check_access "$extra_url"
+            fi
         fi
 
         # Ctrl+C в read возвращает не-ноль: считаем отменой, чтобы лок
@@ -262,11 +316,39 @@ orch_ask_sweep_tls_pref() {
     return 0
 }
 
-# Диалог автопрогона (режим → требуемый TLS → интервал паузы) и запуск.
+# Таймаут проверок автопрогона: Enter - оставить как есть, 0 - отмена,
+# иначе целое 1..60 (HEAD-таймаут; докачка масштабируется вдвое).
+# Чистый диалог по контракту orch_ask_*: stdout - ТОЛЬКО ответ. Применение
+# (z2r_tls_timeouts_set с export) - в ВЫЗЫВАЮЩЕЙ оболочке: сеттер внутри
+# $(...) умирал в command substitution, и ввод 30 оставлял фактические
+# 5/10 с (ревью PR #92).
+orch_ask_sweep_timeout() {
+    local ans
+    echo "Таймаут ожидания ответа сайта. При wssize стоит увеличить время ожидания, чтобы не пропустить рабочую стратегию." >&2
+    while true; do
+        read -re -p "Таймаут ожидания ответа, сек (Enter - оставить как есть, сейчас ${Z2R_TLS_MAX_TIME:-5}; 0 - отмена): " ans || ans=""
+        case "$ans" in
+            0) echo "0"; return 0 ;;
+            '') return 0 ;;
+            *[!0-9]*)
+                echo -e "${yellow}Неверный ввод: нужно целое число секунд от 1 до 60.${plain}" >&2
+                ;;
+            *)
+                if [ "$ans" -ge 1 ] && [ "$ans" -le 60 ]; then
+                    echo "$ans"
+                    return 0
+                fi
+                echo -e "${yellow}Число должно быть от 1 до 60.${plain}" >&2
+                ;;
+        esac
+    done
+}
+
+# Диалог автопрогона (режим → требуемый TLS → таймаут → интервал паузы) и запуск.
 # 0 на любом вопросе = отмена.
 orch_run_auto_sweep() {
     local kind="$1" key="$2" proto_list="$3" test_url="$4" start="$5" max="$6"
-    local mode tls_pref pause_total
+    local mode tls_pref pause_total t_out
     local Z2R_MEDIA_VIDEO_ID="${Z2R_MEDIA_VIDEO_ID:-}"
     if [ "$kind" = profile ] && [ "$key" = 2 ] && type z2r_media_ask_video >/dev/null 2>&1; then
         Z2R_MEDIA_VIDEO_ID=$(z2r_media_ask_video) || { echo 'Отмена.'; return 0; }
@@ -286,6 +368,16 @@ orch_run_auto_sweep() {
         pause_enter
         return 0
     fi
+
+    t_out="$(orch_ask_sweep_timeout)"
+    if [ "$t_out" = "0" ]; then
+        echo "Отмена."
+        pause_enter
+        return 0
+    fi
+    # Применяем ЗДЕСЬ: сеттер внутри $(orch_ask_sweep_timeout) не выживал
+    # (command substitution) — выбранный таймаут доезжал только до подсказки.
+    [ -z "$t_out" ] || z2r_tls_timeouts_set "$t_out"
 
     pause_total="$(orch_ask_sweep_pause)"
     if [ -z "$pause_total" ]; then
@@ -329,6 +421,21 @@ orch_gv_trial() (
     else
         echo 'Googlevideo Media UNKNOWN: нет media-модуля. Плюшевый TLS/CDN-тест, без выбора media-победителя.' >&2
     fi
+    # Preflight «жив ли googlevideo-кеш»: один раз перед прогоном стучимся по
+    # IP:443 без SNI (просьба владельца — на VPS кеш может не отвечать вовсе,
+    # тогда стратегии не при чём). Хост — CDN из media-кеша; prepare упал —
+    # хост цели из test_url. Прогон не останавливаем: вердикт виден, решение
+    # за пользователем.
+    if type z2r_gv_cache_preflight >/dev/null 2>&1; then
+        gh=""
+        if [ "${Z2R_MEDIA_READY:-0}" = 1 ] && [ -s "${Z2R_MEDIA_DIR:-}/video.params" ]; then
+            IFS='|' read -r _ _ gh _ < "${Z2R_MEDIA_DIR}/video.params" 2>/dev/null || gh=""
+        fi
+        if [ -z "$gh" ]; then
+            gh="${4:-}"; gh="${gh#*://}"; gh="${gh%%/*}"
+        fi
+        [ -z "$gh" ] || z2r_gv_cache_preflight "$gh" | z2r_gv_cache_preflight_print >&2 || :
+    fi
     # DNS-гейт googlevideo: мусорный резолв — громкое предупреждение перед
     # прогоном. Хост — CDN из media-кеша (его и резолвят media-пробы);
     # prepare упал — гейтим хост цели из test_url. Прогон не останавливаем.
@@ -348,6 +455,25 @@ orch_gv_trial() (
     completed=1
 )
 
+# Бейдж одной TLS-версии для строки автопрогона (окрашенный, ширина 17).
+_orch_badge_line() {
+    local badge btxt bst bcol
+    badge="$(z2r_tls_version_badge "$1" "$2")"
+    btxt="${badge%%|*}"; bst="${badge#*|}"
+    case "$bst" in
+        ok) bcol="$green" ;;
+        http) if [ "${_Z2R_GV_TRIAL:-0}" = 1 ]; then bcol="$green"; else bcol="$yellow"; fi ;;
+        fail) bcol="$red" ;;
+        *) bcol="$plain" ;;
+    esac
+    printf '%b%-17s%b' "$bcol" "$btxt" "$plain"
+}
+
+# Лучшая по скорости докачки внутри одного семейного пула (dual|v4|v6).
+_orch_best_by_fam() {
+    printf '%s\n' "$1" | awk -F'|' -v want="$2" 'BEGIN{max=-1} $5==want {t=$2+0; sz=$3+0; if (t>0 && sz/t>max) {max=sz/t; line=$0}} END{print line}'
+}
+
 # Автопрогон стратегий: применяет локи по очереди и проверяет каждую одним
 # прогоном движка z2r_tls_* (компактная строка на стратегию), затем сводка
 # и выбор сохранения. kind=profile|domain; key=профиль или домен.
@@ -362,15 +488,17 @@ orch_auto_sweep() {
         return 0
     fi
     local kind="$1" key="$2" proto_list="$3" test_url="$4" start="$5" max="$6" stop_on_ok="$7"
-    local s p out v12 v13 dl short token color vcolor
-    local ok_list="" warn_list="" n_ok=0 n_warn=0 n_fail=0 n_unknown=0
+    local s p out v12 v13 dl v12_6 v13_6 dl_6 short token color vcolor
+    local s4 s6 s4tok s6tok famm mfam v6_on=0 v6_used=0 dluse
+    local ok_list="" warn_list="" ok6_list="" n_ok=0 n_warn=0 n_fail=0 n_unknown=0
+    local n_a12=0 n_a13=0 n_a12_6=0 n_a13_6=0
     local psleep
     local ok_stats="" best="" best_short=""
     local full_list="" full_stats="" best_full="" best_full_short=""
-    local warn_stats="" best_from_warn=0 n_a12=0 n_a13=0
+    local warn_stats="" best_from_warn=0
     local prev_str="" interrupted=0 svc_was_running=0
     local -A prev_map
-    local code12 code13 q12 q13 badge btxt bst bcol line12 line13
+    local code12 code13 q12 q13 badge btxt bst bcol line12 line13 line12_6 line13_6
 
     # case-проверка всей строки: grep -E '^[0-9]+$' построчный и пропускает
     # многострочный мусор, у которого одна из строк — число.
@@ -390,8 +518,14 @@ orch_auto_sweep() {
     case "$tls_pref" in
         12)   goal_txt=", цель TLS 1.2";      goal_list=" (нужен TLS 1.2)" ;;
         13)   goal_txt=", цель TLS 1.3";      goal_list=" (нужен TLS 1.3)" ;;
-        both) goal_txt=", цель TLS 1.2+1.3";  goal_list=" (TLS 1.2 и 1.3)" ;;
+        both) goal_txt=", цель TLS 1.2+1.3";  goal_list=" (нужен TLS 1.2 и 1.3)" ;;
     esac
+    # Доп. хост профиля (аватарки): задаётся orch_profile_extra_url.
+    local extra_url="" extra_host="" extra_out="" extra_tok=""
+    if [ "$kind" = profile ]; then
+        extra_url="$(orch_profile_extra_url "$key" 2>/dev/null)" || extra_url=""
+    fi
+    [ -z "$extra_url" ] || extra_host="$(orch_profile_extra_host "$extra_url")"
     if [ "${_Z2R_GV_TRIAL:-0}" = 1 ]; then
         goal_txt="$goal_txt, media audio/video/середина"
     fi
@@ -405,7 +539,10 @@ orch_auto_sweep() {
     fi
 
     local total=$((max - start + 1))
-    echo -e "${cyan}Автопрогон: стратегии ${start}-${max} (${total} шт., примерно $((total * 5 + (total - 1) * pause_sec)) сек, пауза ${pause_sec} сек между стратегиями${goal_txt}). Ctrl+C - прервать.${plain}"
+    echo -e "${cyan}Автопрогон: стратегии ${start}-${max} (${total} шт., примерно $((total * 5 + (total - 1) * pause_sec)) сек, пауза ${pause_sec} сек между стратегиями, таймаут ${Z2R_TLS_MAX_TIME} сек${goal_txt}). Ctrl+C - прервать.${plain}"
+    if [ -n "$extra_url" ]; then
+        echo "Доп. хост: ${extra_host} — стратегия зелёная только при успехе обоих хостов."
+    fi
     # Ctrl+C не должен ронять скрипт: под set -e прерванный curl/sleep завершает
     # всю функцию раньше флага. Отключаем -e на время прогона и восстанавливаем.
     local had_e=0
@@ -434,6 +571,8 @@ orch_auto_sweep() {
             done
         fi
 
+        v12_6=""; v13_6=""; dl_6=""; s4tok=""; s6tok=""
+        v6_on=0; famm="v4"; mfam=""; media_text=""
         if [ "${_Z2R_GV_TRIAL:-0}" = 1 ] && [ "${Z2R_MEDIA_READY:-0}" = 1 ]; then
             _supersweep_settle
             out="$(z2r_media_target "$s" "$tls_pref")" || {
@@ -441,16 +580,78 @@ orch_auto_sweep() {
                 orch_auto_sweep_interrupted=1
                 break
             }
-            { IFS= read -r v12; IFS= read -r v13; IFS= read -r dl; IFS= read -r short; } <<< "$out"
+            { IFS= read -r v12; IFS= read -r v13; IFS= read -r dl; \
+              IFS= read -r v12_6; IFS= read -r v13_6; IFS= read -r dl_6; \
+              IFS= read -r short; IFS= read -r mfam; } <<< "$out"
+            media_text="${short#*|}"
+            if [ -n "$v12_6" ] && [ "$v12_6" != "skip" ]; then
+                v6_on=1
+            fi
+            case "$mfam" in
+                "family|-6") [ "$v6_on" = 1 ] || famm="v6" ;;
+            esac
         else
-            out="$(z2r_tls_check_target "$test_url")"
-            { IFS= read -r v12; IFS= read -r v13; IFS= read -r dl; } <<< "$out"
-            short="$(z2r_tls_short_result "$v12" "$v13" "$dl" "$tls_pref")"
+            if z2r_ipv6_available; then
+                out="$(z2r_tls_check_target_dual "$test_url")"
+            else
+                out="$(z2r_tls_check_target "$test_url")"
+            fi
+            # Один here-string на все шесть строк: отдельный второй блок
+            # <<< "$out" читает вывод С НАЧАЛА и забирал v4-строки в
+            # v6-переменные (движок dual печатает v4 строками 1-3, v6 — 4-6).
+            { IFS= read -r v12; IFS= read -r v13; IFS= read -r dl; \
+              IFS= read -r v12_6; IFS= read -r v13_6; IFS= read -r dl_6; } <<< "$out"
+            if z2r_ipv6_available && [ -n "$v12_6" ] && [ "${v12_6%%|*}" != "N" ]; then
+                v6_on=1
+            fi
+            # Вердикт dual из общего движка: зелёная любая семья, при победе
+            # только v6 — токен ok с суффиксом « (IPv6)». Прежде short
+            # оставался вердиктом v4, и стратегия, зелёная лишь по v6,
+            # считалась FAIL (ревью PR #92).
+            if [ "$v6_on" = 1 ]; then
+                short="$(z2r_tls_short_result_dual "$v12" "$v13" "$dl" "$v12_6" "$v13_6" "$dl_6" "$tls_pref")"
+            else
+                short="$(z2r_tls_short_result "$v12" "$v13" "$dl" "$tls_pref")"
+            fi
             if [ "${_Z2R_GV_TRIAL:-0}" = 1 ]; then
                 short="unknown|Плюшевый TLS/CDN-тест — медиаданные не проверены; ${short#*|}"
             fi
         fi
+        # Учёт семей общий для TLS-dual и media: зелёная любая семья.
+        # Вердикт НЕ затираем: TLS-ветке его собрал z2r_tls_short_result_dual,
+        # медиа-вердикт посчитан z2r_media_target — суффикс « (IPv6)» нужен
+        # только медиа-строке (её row-режим семью не тегирует).
+        if [ "$v6_on" = 1 ]; then
+            s4="$(z2r_tls_short_result "$v12" "$v13" "$dl" "$tls_pref")"
+            s6="$(z2r_tls_short_result "$v12_6" "$v13_6" "$dl_6" "$tls_pref")"
+            s4tok="${s4%%|*}"; s6tok="${s6%%|*}"
+            if [ "$s4tok" = "ok" ] && [ "$s6tok" = "ok" ]; then
+                famm="dual"
+            elif [ "$s6tok" = "ok" ] && [ "$s4tok" != "ok" ]; then
+                famm="v6"
+                dl="$dl_6"
+                if [ -n "$media_text" ]; then
+                    short="${short%%|*}|${short#*|} (IPv6)"
+                fi
+            elif [ "$s6tok" != "fail" ] && [ "$s4tok" = "fail" ]; then
+                famm="v6"
+                dl="$dl_6"
+            fi
+        fi
         token="${short%%|*}"; short="${short#*|}"
+        # Доп. хост профиля (аватарки): зелёная только при успехе обоих хостов;
+        # проверяется лишь когда основной хост прошёл, остальное не стоит времени.
+        if [ "$token" = ok ] && [ -n "$extra_url" ]; then
+            if extra_out="$(orch_extra_verdict "$extra_url" "$tls_pref")"; then
+                extra_tok="${extra_out%%|*}"; extra_out="${extra_out#*|}"
+                # Сайт работает, отвалился только доп. хост — частичный успех
+                # (WARN), а не провал; в зелёные такая стратегия всё равно не попадает.
+                case "$extra_tok" in
+                    ok) ;;
+                    *) token=warn; short="сайт OK, ${extra_host} не прошёл (${extra_tok}): ${extra_out}" ;;
+                esac
+            fi
+        fi
         if [ "$orch_auto_sweep_interrupted" = 1 ] || {
             [ "${_Z2R_GV_TRIAL:-0}" = 1 ] && [ -n "${Z2R_SUPERSWEEP_DIR:-}" ] && [ -e "$Z2R_SUPERSWEEP_DIR/cancel" ]
         }; then
@@ -470,52 +671,71 @@ orch_auto_sweep() {
         case "$(z2r_tls_version_state "$(z2r_tls_field "$v13" 1)" "$(z2r_tls_field "$v13" 2)")" in
             ok|http) n_a13=$((n_a13 + 1)) ;;
         esac
+        if [ "$v6_on" = 1 ]; then
+            v6_used=1
+            case "$(z2r_tls_version_state "$(z2r_tls_field "$v12_6" 1)" "$(z2r_tls_field "$v12_6" 2)")" in
+                ok|http) n_a12_6=$((n_a12_6 + 1)) ;;
+            esac
+            case "$(z2r_tls_version_state "$(z2r_tls_field "$v13_6" 1)" "$(z2r_tls_field "$v13_6" 2)")" in
+                ok|http) n_a13_6=$((n_a13_6 + 1)) ;;
+            esac
+            [ "$token" = "ok" ] && [ "$s6tok" = "ok" ] && ok6_list="${ok6_list}${ok6_list:+ }${s}"
+        fi
 
+        dluse="$dl"
+        [ "$famm" = "v6" ] && dluse="$dl_6"
         case "$token" in
             ok)
                 color="$green"; disp="OK  "; n_ok=$((n_ok + 1)); ok_list="${ok_list}${ok_list:+ }${s}"
-                dlsize2="$(z2r_tls_field "$dl" 3)"; dltime2="$(z2r_tls_field "$dl" 4)"
+                dlsize2="$(z2r_tls_field "$dluse" 3)"; dltime2="$(z2r_tls_field "$dluse" 4)"
                 if [ "$q12" = "1" ] && [ "$q13" = "1" ]; then
                     full_list="${full_list}${full_list:+ }${s}"
                 fi
-                if [ "$dl" != "skip" ] && printf '%s' "$dltime2" | grep -Eq '^[0-9]+\.?[0-9]*$'; then
-                    ok_stats="${ok_stats}${s}|${dltime2}|${dlsize2}|${short}"$'\n'
+                if [ "$dluse" != "skip" ] && printf '%s' "$dltime2" | grep -Eq '^[0-9]+\.?[0-9]*$'; then
+                    ok_stats="${ok_stats}${s}|${dltime2}|${dlsize2}|${short}|${famm}"$'\n'
                     if [ "$q12" = "1" ] && [ "$q13" = "1" ]; then
-                        full_stats="${full_stats}${s}|${dltime2}|${dlsize2}|${short}"$'\n'
+                        full_stats="${full_stats}${s}|${dltime2}|${dlsize2}|${short}|${famm}"$'\n'
                     fi
                 fi
                 ;;
             warn)
                 color="$yellow"; disp="WARN"; n_warn=$((n_warn + 1)); warn_list="${warn_list}${warn_list:+ }${s}"
-                dlsize2="$(z2r_tls_field "$dl" 3)"; dltime2="$(z2r_tls_field "$dl" 4)"
-                if [ "$dl" != "skip" ] && printf '%s' "$dltime2" | grep -Eq '^[0-9]+\.?[0-9]*$'; then
-                    warn_stats="${warn_stats}${s}|${dltime2}|${dlsize2}|${short}"$'\n'
+                dlsize2="$(z2r_tls_field "$dluse" 3)"; dltime2="$(z2r_tls_field "$dluse" 4)"
+                if [ "$dluse" != "skip" ] && printf '%s' "$dltime2" | grep -Eq '^[0-9]+\.?[0-9]*$'; then
+                    warn_stats="${warn_stats}${s}|${dltime2}|${dlsize2}|${short}|${famm}"$'\n'
                 fi
                 ;;
             unknown) color="$yellow"; disp="UNKNOWN"; n_unknown=$((n_unknown + 1)) ;;
             *) color="$red"; disp="FAIL"; token="fail"; n_fail=$((n_fail + 1)) ;;
         esac
 
-        badge="$(z2r_tls_version_badge "tls1.2" "$v12")"
-        btxt="${badge%%|*}"; bst="${badge#*|}"
-        case "$bst" in
-            ok) bcol="$green" ;;
-            http) if [ "${_Z2R_GV_TRIAL:-0}" = 1 ]; then bcol="$green"; else bcol="$yellow"; fi ;;
-            fail) bcol="$red" ;;
-            *) bcol="$plain" ;;
-        esac
-        line12="$(printf '%b%-17s%b' "$bcol" "$btxt" "$plain")"
-        badge="$(z2r_tls_version_badge "tls1.3" "$v13")"
-        btxt="${badge%%|*}"; bst="${badge#*|}"
-        case "$bst" in
-            ok) bcol="$green" ;;
-            http) if [ "${_Z2R_GV_TRIAL:-0}" = 1 ]; then bcol="$green"; else bcol="$yellow"; fi ;;
-            fail) bcol="$red" ;;
-            *) bcol="$plain" ;;
-        esac
-        line13="$(printf '%b%-17s%b' "$bcol" "$btxt" "$plain")"
-        printf '%s %3d: %b %b %b %b\n' "$(date '+%H:%M:%S')" "$s" \
-            "${color}${disp}${plain}" "$line12" "$line13" "${color}${short}${plain}"
+        line12="$(_orch_badge_line tls1.2 "$v12")"
+        line13="$(_orch_badge_line tls1.3 "$v13")"
+        if [ "$v6_on" = 1 ]; then
+            # Две отдельные строки — по одной на семью: видно, что именно
+            # прошло по v4, а что по v6.
+            line12_6="$(_orch_badge_line tls1.2 "$v12_6")"
+            line13_6="$(_orch_badge_line tls1.3 "$v13_6")"
+            case "$s4tok" in
+                ok) dcol="$green"; dtxt="OK  " ;;
+                warn|unknown) dcol="$yellow"; dtxt="WARN" ;;
+                *) dcol="$red"; dtxt="FAIL" ;;
+            esac
+            printf '%s %3d: v4: %b %b %b %b\n' "$(date '+%H:%M:%S')" "$s" \
+                "${dcol}${dtxt}${plain}" "$line12" "$line13" "${dcol}${s4#*|}${plain}"
+            case "$s6tok" in
+                ok) dcol="$green"; dtxt="OK  " ;;
+                warn|unknown) dcol="$yellow"; dtxt="WARN" ;;
+                *) dcol="$red"; dtxt="FAIL" ;;
+            esac
+            s6text="${s6#*|}"
+            if [ "$famm" = "v6" ] && [ -n "$media_text" ]; then s6text="$media_text"; fi
+            printf '%s %3d: v6: %b %b %b %b\n' "$(date '+%H:%M:%S')" "$s" \
+                "${dcol}${dtxt}${plain}" "$line12_6" "$line13_6" "${dcol}${s6text}${plain}"
+        else
+            printf '%s %3d: %b %b %b %b\n' "$(date '+%H:%M:%S')" "$s" \
+                "${color}${disp}${plain}" "$line12" "$line13" "${color}${short}${plain}"
+        fi
 
         if [ "$stop_on_ok" = "1" ] && [ "$token" = "ok" ]; then
             break
@@ -553,9 +773,13 @@ orch_auto_sweep() {
     best=""
     best_short=""
     if [ -n "$ok_stats" ]; then
-        win="$(printf '%s' "$ok_stats" | awk -F'|' 'BEGIN{max=-1} {t=$2+0; sz=$3+0; if (t>0 && sz/t>max) {max=sz/t; line=$0}} END{print line}')"
-        best="${win%%|*}"
-        best_short="$(printf '%s' "$win" | cut -d'|' -f4-)"
+        win="$(_orch_best_by_fam "$ok_stats" dual)"
+        [ -n "$win" ] || win="$(_orch_best_by_fam "$ok_stats" v4)"
+        [ -n "$win" ] || win="$(_orch_best_by_fam "$ok_stats" v6)"
+        if [ -n "$win" ]; then
+            best="${win%%|*}"
+            best_short="$(printf '%s' "$win" | cut -d'|' -f4)"
+        fi
     fi
     if [ -z "$best" ] && [ -n "$ok_list" ]; then
         best="${ok_list%% *}"
@@ -568,7 +792,7 @@ orch_auto_sweep() {
         if [ -n "$warn_stats" ]; then
             win="$(printf '%s' "$warn_stats" | awk -F'|' 'BEGIN{max=-1} {t=$2+0; sz=$3+0; if (t>0 && sz/t>max) {max=sz/t; line=$0}} END{print line}')"
             best="${win%%|*}"
-            best_short="$(printf '%s' "$win" | cut -d'|' -f4-)"
+            best_short="$(printf '%s' "$win" | cut -d'|' -f4)"
         fi
     fi
 
@@ -579,7 +803,7 @@ orch_auto_sweep() {
     if [ -n "$full_stats" ]; then
         win="$(printf '%s' "$full_stats" | awk -F'|' 'BEGIN{max=-1} {t=$2+0; sz=$3+0; if (t>0 && sz/t>max) {max=sz/t; line=$0}} END{print line}')"
         best_full="${win%%|*}"
-        best_full_short="$(printf '%s' "$win" | cut -d'|' -f4-)"
+        best_full_short="$(printf '%s' "$win" | cut -d'|' -f4)"
     fi
 
     echo ""
@@ -590,6 +814,11 @@ orch_auto_sweep() {
         echo -e " Полные (TLS 1.2 и 1.3): ${green}${full_list}${plain}"
     fi
     [ -n "$warn_list" ] && echo -e " Жёлтые стратегии: ${yellow}${warn_list}${plain}"
+    if [ -n "$ok6_list" ]; then
+        echo -e " Зелёные (IPv6): ${green}${ok6_list}${plain}"
+    elif [ "$v6_used" = 1 ]; then
+        echo -e " ${yellow}IPv6 не прошёл ни одной стратегией — цель недоступна и по v6 (или у доменов нет AAAA-записей).${plain}"
+    fi
     [ "$n_unknown" = 0 ] || echo " Media UNKNOWN: $n_unknown (не участвуют в выборе победителя)."
     if [ -n "$best" ]; then
         if [ "$best_from_warn" = "1" ]; then
@@ -614,13 +843,14 @@ orch_auto_sweep() {
     fi
     # Нужная версия TLS не прошла ни одной стратегией — это свойство сайта
     # или блокировки, стратегии тут не помогут; подсказываем, что делать.
-    if [ "$n_a12" = "0" ] && { [ "$tls_pref" = "both" ] || [ "$tls_pref" = "12" ]; }; then
+    # Зелёные через v6 снимают сам вопрос — подсказки не нужны.
+    if [ -z "$ok6_list" ] && [ "$n_a12" = "0" ] && { [ "$tls_pref" = "both" ] || [ "$tls_pref" = "12" ]; }; then
         echo -e " ${yellow}TLS 1.2 не прошёл ни одной стратегией: сайт или блокировка его не пускает.${plain}"
         if [ "$tls_pref" = "both" ]; then
             echo -e " ${yellow}Если TLS 1.2 не нужен, перезапустите автопрогон с целью TLS 1.3.${plain}"
         fi
     fi
-    if [ "$n_a13" = "0" ] && { [ "$tls_pref" = "both" ] || [ "$tls_pref" = "13" ]; }; then
+    if [ -z "$ok6_list" ] && [ "$n_a13" = "0" ] && { [ "$tls_pref" = "both" ] || [ "$tls_pref" = "13" ]; }; then
         echo -e " ${yellow}TLS 1.3 не прошёл ни одной стратегией: сайт или блокировка его не пускает.${plain}"
         if [ "$tls_pref" = "both" ]; then
             echo -e " ${yellow}Если TLS 1.3 не нужен, перезапустите автопрогон с целью TLS 1.2.${plain}"

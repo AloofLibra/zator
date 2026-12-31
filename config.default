@@ -1,4 +1,4 @@
-# Last modified: 2026-12-20 12:32:43 UTC
+# Last modified: 2026-12-21 18:38:29 UTC
 # this file is included from init scripts
 # change values here
 
@@ -125,8 +125,9 @@ NFQWS2_OPT="
 --lua-init=@/opt/zator/lua/combined-detector.lua
 --lua-init=@/opt/zator/lua/silent-drop-detector.lua
 --lua-init=@/opt/zator/lua/dns-clone.lua
---lua-init=@/opt/zator/lua/fake-adapt.lua
 --lua-init=@/opt/zator/lua/wssize-ramp.lua
+--lua-init=@/opt/zator/lua/rand-desync.lua
+--lua-init=@/opt/zator/lua/rand-quic.lua
 --blob=maxru:@/opt/zator/files/fake/tls_clienthello_max_ru.bin
 # per-profile blob slots: Lua (blob_override.tsv) подставляет z2r_prof_N вместо
 # blob=maxru|fake_default_tls (TLS-профили) или именованных QUIC/UDP-блобов
@@ -204,6 +205,14 @@ NFQWS2_OPT="
 --lua-desync=multisplit:pos=1:seqovl=740:seqovl_pattern=custom:strategy=43
 --lua-desync=multisplit:pos=10,midsld:seqovl=1:strategy=44
 --lua-desync=tcpseg:pos=0,sniext+1:strategy=45
+--lua-desync=randfake:blob=maxru:snis=www.google.com,google.com,vk.ru,mail.ru,ozon.ru:pad_min=64:pad_max=560:rep_min=2:rep_max=5:strategy=46
+--lua-desync=randfake:blob=maxru:snis=www.google.com,google.com,vk.ru,mail.ru,ozon.ru:pad_min=64:pad_max=560:rep_min=2:rep_max=5:split_rand:split_min=1:split_max=3:strategy=47
+--lua-desync=randfake:blob=maxru:sni_mode=rnd:pad_min=32:pad_max=512:rep_min=1:rep_max=3:strategy=48
+--lua-desync=randfake:blob=maxru:snis=www.google.com,google.com,vk.ru:pad_min=32:pad_max=400:rep_min=2:rep_max=4:split_fixed:strategy=49
+--lua-desync=fakemultisplit:fake_blob=fake_default_tls:tls_mod=rnd,padencap:pos=1,midsld:tcp_md5:repeats=1:strategy=50
+--lua-desync=hostshuffler:host=www.google.com:chunk_min=1:chunk_max=4:strategy=51
+--lua-desync=fake:blob=maxru:tcp_md5:repeats=1:strategy=52 --lua-desync=hostshuffler:sni_pool:chunk_min=1:chunk_max=4:strategy=52
+--lua-desync=randstream:split_min=2:split_max=4:seqovl_min=100:seqovl_max=700:strategy=53
 #Z2R_CUSTOM_TPL_BEGIN
 #Z2R_CUSTOM_TPL_END
 
@@ -351,6 +360,18 @@ ${Z2R_WSSIZE_RAMP_SKIP} --filter-l3=ipv4 --filter-tcp=443 ${Z2R_WSSIZE_RAMP_FILE
 --lua-desync=fake:blob=0x00:repeats=10:out_range=-d3:strategy=30
 --lua-desync=fake:blob=stun_fake:ip_autottl=0,3-20:ip6_autottl=0,3-20:repeats=4:out_range=-d10:strategy=31
 --lua-desync=fake:blob=discord_fake:ipfrag:ipfrag_pos_udp=8:ipfrag_disorder:repeats=8:out_range=-d5:strategy=32
+# 33-37: ЭКСПЕРИМЕНТ (ветка exp/rand-tls-quic): QUIC Initial, генерируемый на лету
+# (rand-quic.lua): на каждое соединение новый DCID/ключи HKDF/CH/размер/номер пакета.
+# Требует fork-сборку с Lua-криптой (hash/aes_gcm/bcryptorandom); на старых сборках
+# модуль самопроверяется и пассивен. Живой тест 2026-11: CH-источник ОБЯЗАН быть
+# реалистичным блобом (maxru) — CH из fake_default_tls роняет соединение целиком.
+# Не переносить в релиз без живой обкатки.
+--lua-desync=quicrand:blob=maxru:snis=www.google.com,google.com,vk.ru:rep_min=1:rep_max=3:strategy=33
+--lua-desync=quicrand:blob=maxru:sni_mode=rnd:dcid_min=8:dcid_max=20:rep_min=2:rep_max=4:strategy=34
+--lua-desync=quicrand:blob=maxru:sni_mode=rnd:dcid_min=8:dcid_max=12:rep_min=1:rep_max=2:ipfrag:ipfrag_pos_udp=8:strategy=35
+--lua-desync=udplen:increment=10:min=20:strategy=36 --lua-desync=quicrand:blob=maxru:sni_mode=rnd:rep_min=1:rep_max=2:strategy=36
+--lua-desync=quicrand:blob=maxru:snis=www.google.com,google.com,vk.ru:rep_min=6:rep_max=11:out_range=-d5:strategy=37
+--lua-desync=quicrand:blob=maxru:donor=real:snis=www.google.com,vk.ru,mail.ru:rep_min=1:rep_max=2:strategy=38
 #Z2R_CUSTOM_P5_BEGIN
 #Z2R_CUSTOM_P5_END
 

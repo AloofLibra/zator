@@ -59,6 +59,17 @@ supersweep_probe_config() {
         printf '%s\n' "$(date +%s)" > "$dir/sni_pool.pin" || return 1
         sni_pool_lua=1
     fi
+    # rand-стратегии профиля (randfake/hostshuffler/randstream) требуют модуль
+    # рандомизации: без него изолированный план ссылается на функции, которых
+    # нет в Lua-окружении пробы (ревью PR #92) — прогон либо сыплет Lua-ошибками
+    # (health-check останавливает его), либо проверяет эти слоты пустыми.
+    # Модуль без файловых путей: приватная копия без патчей, права выставляет
+    # общий chmod ниже; старой установке без файла — тихий пропуск.
+    local rand_desync_lua=0
+    if [ -f "${ZATOR_ROOT:-/opt/zator}/lua/rand-desync.lua" ]; then
+        cp "${ZATOR_ROOT:-/opt/zator}/lua/rand-desync.lua" "$dir/rand-desync.lua" || return 1
+        rand_desync_lua=1
+    fi
     # --autoexclude есть не во всех сборках: неизвестная опция валит бинарник,
     # поэтому поддержка проверяется по --help и кешируется на процесс.
     local binary="${ZAPRET2_ROOT:-/opt/zapret2}/nfq2/nfqws2"
@@ -85,8 +96,7 @@ supersweep_probe_config() {
             "--lua-init=@${ZAPRET2_ROOT:-/opt/zapret2}/lua/zapret-auto.lua" \
             "--lua-init=@$dir/locked.lua"
         [ "$sni_pool_lua" != 1 ] || printf '%s\n' "--lua-init=@$dir/sni-pool.lua"
-        printf '%s\n' \
-            "--lua-init=@${ZATOR_ROOT:-/opt/zator}/lua/fake-adapt.lua"
+        [ "$rand_desync_lua" != 1 ] || printf '%s\n' "--lua-init=@$dir/rand-desync.lua"
         awk -v ramp_enable="$ramp_enable" -v ramp_args="$ramp_args" '
             /^NFQWS2_OPT="[[:space:]]*$/ { opts=1; next }
             opts && /^"[[:space:]]*$/ { opts=0 }
@@ -242,6 +252,8 @@ supersweep_probe_start() {
         printf 'FILTER_MARK=%s\n' "${FILTER_MARK:-0}"
         printf 'CLIENT_SCOPE_MARK_MASK=%s\n' "${CLIENT_SCOPE_MARK_MASK:-0}"
     } > "$dir/transport.env" 2>/dev/null || : && chmod 644 "$dir/transport.env" 2>/dev/null
+    # Транспорт пробника — только iptables (v4): v6-проверки в изоляции выключены.
+    export Z2R_IPV6_AVAILABLE=0
     export Z2R_TLS_LOCAL_PORTS=62000-62999
 }
 
@@ -289,6 +301,11 @@ supersweep_background_start() {
         export Z2R_MEDIA_VIDEO_ID
         export ORCH_ACTIVE_SCOPE="${ORCH_ACTIVE_SCOPE:-default}"
         export Z2R_SUPERSWEEP_ARCHIVE_DIR Z2R_SUPERSWEEP_STATS_URL TELEMETRY_CFG
+        # Таймаут проверок из диалога меню экспортирует вызывающая оболочка
+        # (z2r_tls_timeouts_set); доносим до re-exec явно, нет значения —
+        # дефолты netcheck (ревью PR #92: выбранный таймаут терялся).
+        [ -z "${Z2R_TLS_MAX_TIME:-}" ] || export Z2R_TLS_MAX_TIME
+        [ -z "${Z2R_TLS_DL_MAX_TIME:-}" ] || export Z2R_TLS_DL_MAX_TIME
         export CONFIG_FILE="$cfg"
         if command -v setsid >/dev/null 2>&1; then
             exec setsid bash "$lib/supersweep_probe.sh" --run "$@"

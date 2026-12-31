@@ -372,6 +372,7 @@ cmp -s "$ZATOR_ROOT/lua/locked.lua" "$ZATOR_ROOT/extra_strats/cache/orchestra/lo
 [ -f "$ZATOR_ROOT/.deploy-payload/config.default" ] || fail "payload config.default не разложен"
 [ -f "$ZATOR_ROOT/.deploy-payload/Entware/keenetic-policy.sh" ] || fail "payload keenetic-policy.sh не разложен"
 [ -f "$ZATOR_ROOT/.deploy-payload/Entware/zapret" ] || fail "payload Entware/zapret не разложен"
+[ -f "$ZATOR_ROOT/.deploy-payload/Entware/000-zapret2.sh" ] || fail "payload Entware/000-zapret2.sh не разложен"
 # payload config.default применяется к эталону в корне zapret2
 # (живой config в standalone-контексте смоука отсутствует)
 [ -f "$ZAPRET2_ROOT/config.default" ] || fail "payload config.default не скопирован в эталон zapret2"
@@ -519,6 +520,10 @@ z2r_detect_platform() {
   hardware=keenetic
   OSystem=entware
 }
+# ndm-хук: уже установленный обновляется из payload, нового деплой не ставит
+Z2R_KEENETIC_HOOK="$WORK/ndm-hook.sh"
+export Z2R_KEENETIC_HOOK
+printf '#!/bin/sh\n# OLD-HOOK\n' > "$Z2R_KEENETIC_HOOK"
 deploy_from_tar "$DIST/zator-full.tar.gz" >/dev/null 2>&1 || fail "deploy_from_tar (apply) упал"
 [ -s "$APPLY_MARK" ] || fail "config_apply_from_default не вызван при живом config"
 [ -s "$PLATFORM_MARK" ] || fail "standalone-деплой не вызвал общий детектор платформы"
@@ -526,7 +531,10 @@ grep -q '^stop$' "$RESTART_MARK" || fail "нет stop перед примене�
 grep -q '^restart$' "$RESTART_MARK" || fail "нет restart после применения config.default"
 [ -x "$ZAPRET2_ROOT/init.d/sysv/zapret2" ] || fail "Keenetic init не установлен/не исполняемый"
 cmp -s "$ZAPRET2_ROOT/init.d/sysv/zapret2" "$REPO_DIR/Entware/zapret" || fail "Keenetic init не обновлён из payload"
-ok "payload config.default применяется к живому конфигу (stop -> apply -> restart)"
+[ -x "$Z2R_KEENETIC_HOOK" ] || fail "ndm-хук Keenetic не обновлён/не исполняемый"
+cmp -s "$Z2R_KEENETIC_HOOK" "$REPO_DIR/Entware/000-zapret2.sh" || fail "ndm-хук Keenetic не обновлён из payload"
+ok "payload config.default применяется к живому конфигу (stop -> apply -> restart); ndm-хук обновлён из payload"
+unset Z2R_KEENETIC_HOOK
 Z2R_PLATFORM_DETECTED=1
 : > "$PLATFORM_MARK"
 deploy_platform_ensure || fail "не удалось переиспользовать определённую платформу"
@@ -592,6 +600,84 @@ printf 'LIVE\n' > "$WORK/oldsync-zapret2/config"
   ' ) > "$WORK/oldsync.out" 2>&1 || { cat "$WORK/oldsync.out"; fail "сбой sync init с живым источником должен быть фатальным"; }
 ok "сбой config_keenetic_init_sync при живом payload фатален"
 
+# (d) payload с ndm-хуком, но хука в системе нет: деплой его не ставит
+# (новый ставит только entware_fixes), сбой синхронизации хука не фатален.
+rm -rf "$WORK/nohook-zator" "$WORK/nohook-zapret2" "$WORK/nohook-ndm"
+mkdir -p "$WORK/nohook-zator/.deploy-payload/Entware" "$WORK/nohook-zapret2" "$WORK/nohook-ndm"
+cp -f "$REPO_DIR/config.default" "$WORK/nohook-zator/.deploy-payload/config.default"
+cp -f "$REPO_DIR/Entware/000-zapret2.sh" "$WORK/nohook-zator/.deploy-payload/Entware/000-zapret2.sh"
+printf 'LIVE\n' > "$WORK/nohook-zapret2/config"
+( cd "$REPO_DIR" &&
+  ZATOR_ROOT="$WORK/nohook-zator" ZAPRET2_ROOT="$WORK/nohook-zapret2" MARK="$WORK/nohook-apply.mark" \
+  Z2R_KEENETIC_HOOK="$WORK/nohook-ndm/000-zapret2.sh" \
+  bash -c '
+    source lib/deploy.sh >/dev/null 2>&1
+    . "$PWD/lib/config.sh"
+    z2r_detect_platform() { :; }
+    config_keenetic_init_sync() { return 0; }
+    Z2R_PLATFORM_DETECTED=1
+    hardware=keenetic release=entware OSystem=entware
+    config_apply_from_default() { echo applied >> "$MARK"; }
+    deploy_apply_config_default >/dev/null 2>&1 || exit 1
+    [ -s "$MARK" ] && [ ! -e "$Z2R_KEENETIC_HOOK" ]
+  ' ) > "$WORK/nohook.out" 2>&1 || { cat "$WORK/nohook.out"; fail "деплой без установленного хука: либо поставил хук, либо не применил config.default"; }
+# (e) хук стоит, payload с хуком есть, sync падает: предупреждение, конфиг применён.
+printf '#!/bin/sh\nexit 0\n' > "$WORK/nohook-ndm/000-zapret2.sh"
+: > "$WORK/nohook-apply.mark"
+( cd "$REPO_DIR" &&
+  ZATOR_ROOT="$WORK/nohook-zator" ZAPRET2_ROOT="$WORK/nohook-zapret2" MARK="$WORK/nohook-apply.mark" \
+  Z2R_KEENETIC_HOOK="$WORK/nohook-ndm/000-zapret2.sh" \
+  bash -c '
+    source lib/deploy.sh >/dev/null 2>&1
+    . "$PWD/lib/config.sh"
+    z2r_detect_platform() { :; }
+    config_keenetic_init_sync() { return 1; }
+    Z2R_PLATFORM_DETECTED=1
+    hardware=keenetic release=entware OSystem=entware
+    config_apply_from_default() { echo applied >> "$MARK"; }
+    out="$(deploy_apply_config_default 2>&1)" || exit 1
+    case "$out" in *"ndm-хук Keenetic не обновлён"*) ;; *) printf "%s\n" "$out"; exit 1 ;; esac
+    [ -s "$MARK" ]
+  ' ) > "$WORK/nohook2.out" 2>&1 || { cat "$WORK/nohook2.out"; fail "сбой sync ndm-хука не должен блокировать применение конфига"; }
+ok "ndm-хук: нет в системе - не ставится; сбой sync - предупреждение, конфиг применён"
+
+# (f) родной init форка с меткой Z2R_INIT_API не ниже требуемой: деплой его не
+# трогает (копия оверлея больше не устаревает с каждым релизом форка).
+# (g) метки нет, она ниже требуемой или не число: ставится оверлей, как прежде.
+#     $1 - строка метки (пусто = без метки), $2 - требуемый номер, $3 - ждём оверлей (1|0)
+native_check() {
+  rm -rf "$WORK/native-zator" "$WORK/native-zapret2"
+  mkdir -p "$WORK/native-zator/.deploy-payload/Entware" "$WORK/native-zapret2/init.d/sysv"
+  cp -f "$REPO_DIR/config.default" "$WORK/native-zator/.deploy-payload/config.default"
+  cp -f "$REPO_DIR/Entware/zapret" "$WORK/native-zator/.deploy-payload/Entware/zapret"
+  printf 'LIVE\n' > "$WORK/native-zapret2/config"
+  { printf '#!/bin/sh\n'; [ -z "$1" ] || printf '%s\n' "$1"; printf '# NATIVE-INIT\n'; } > "$WORK/native-zapret2/init.d/sysv/zapret2"
+  chmod +x "$WORK/native-zapret2/init.d/sysv/zapret2"
+  cp -f "$WORK/native-zapret2/init.d/sysv/zapret2" "$WORK/native-orig"
+  ( cd "$REPO_DIR" &&
+    ZATOR_ROOT="$WORK/native-zator" ZAPRET2_ROOT="$WORK/native-zapret2" MARK="$WORK/native-apply.mark" REQ="$2" \
+    WANT_OVERLAY="$3" OVERLAY="$REPO_DIR/Entware/zapret" ORIG="$WORK/native-orig" \
+    bash -c '
+      source lib/deploy.sh >/dev/null 2>&1
+      . "$PWD/lib/config.sh"
+      Z2R_INIT_API_REQUIRED="$REQ"	# какой номер требует этот zator (для теста)
+      z2r_detect_platform() { :; }
+      Z2R_PLATFORM_DETECTED=1
+      hardware=keenetic release=entware OSystem=entware
+      config_apply_from_default() { echo applied >> "$MARK"; }
+      deploy_apply_config_default >/dev/null 2>&1 || exit 1
+      [ -s "$MARK" ] || exit 1
+      if [ "$WANT_OVERLAY" = 1 ]; then cmp -s "$ZAPRET2_ROOT/init.d/sysv/zapret2" "$OVERLAY"; else cmp -s "$ZAPRET2_ROOT/init.d/sysv/zapret2" "$ORIG"; fi
+    ' ) > "$WORK/native.out" 2>&1 || { cat "$WORK/native.out"; fail "init Keenetic обработан неверно (метка «$1», требуемый $2, оверлей=$3)"; }
+}
+native_check 'Z2R_INIT_API=1' 1 0
+native_check 'Z2R_INIT_API=2' 1 0
+native_check '' 1 1
+native_check 'Z2R_INIT_API=0' 1 1
+native_check 'Z2R_INIT_API=abc' 1 1
+native_check 'Z2R_INIT_API=1' 2 1
+ok "родной init с меткой Z2R_INIT_API не ниже требуемой деплой не трогает; иначе ставится оверлей"
+
 # --- 4b-2. webui-only деплой не трогает живой конфиг ---
 # регресс: безусловный deploy_apply_config_default в конце deploy_apply_staging
 # применял к живому конфигу устаревший payload config.default от прошлого
@@ -603,6 +689,11 @@ backup_helper_ask_and_create() { BACKUP_HELPER_CREATED=0; return 0; }
 printf 'LIVE-CONFIG-WEBUI\n' > "$ZAPRET2_ROOT/config"
 cfgdef_sum_before="$(cksum "$ZAPRET2_ROOT/config.default" 2>/dev/null)"
 sniffer_calls_before="$(wc -l < "$SNIF_INSTALL_MARK" | tr -d ' ')"
+# та же защита для ndm-хука Keenetic: платформа Keenetic, хук стоит
+hardware=keenetic release=entware OSystem=entware
+Z2R_KEENETIC_HOOK="$WORK/ndm-hook-webui.sh"
+export Z2R_KEENETIC_HOOK
+printf '#!/bin/sh\n# WEBUI-UNTOUCHED\n' > "$Z2R_KEENETIC_HOOK"
 deploy_from_tar "$DIST/zator-webui.tar.gz" >/dev/null 2>&1 || fail "deploy_from_tar (webui) упал"
 [ "$(wc -l < "$SNIF_INSTALL_MARK" | tr -d ' ')" = "$sniffer_calls_before" ] || fail "webui-only deploy обновлял platform sniffer asset"
 [ -s "$APPLY_W_MARK" ] && fail "webui-деплой вызвал config_apply_from_default"
@@ -610,8 +701,11 @@ deploy_from_tar "$DIST/zator-webui.tar.gz" >/dev/null 2>&1 || fail "deploy_from_
 grep -q '^LIVE-CONFIG-WEBUI$' "$ZAPRET2_ROOT/config" || fail "webui-деплой изменил живой config"
 [ "$(cksum "$ZAPRET2_ROOT/config.default" 2>/dev/null)" = "$cfgdef_sum_before" ] \
   || fail "webui-деплой тронул эталон config.default"
+grep -q 'WEBUI-UNTOUCHED' "$Z2R_KEENETIC_HOOK" || fail "webui-деплой тронул ndm-хук Keenetic"
+unset Z2R_KEENETIC_HOOK
+hardware=generic release=debian OSystem=VPS
 unset -f config_apply_from_default z2r_service_action backup_helper_ask_and_create
-ok "webui-only деплой не трогает живой конфиг и эталон"
+ok "webui-only деплой не трогает живой конфиг, эталон и ndm-хук"
 
 # --- 4c. лёгкий путь п.7: применить установленный config.default без сети ---
 APPLY2_MARK="$WORK/apply2.mark"

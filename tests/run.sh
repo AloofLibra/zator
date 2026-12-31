@@ -45,7 +45,7 @@ all_tests() {
   ls tests/*_smoke.sh | sort
 }
 
-QUICK_STATIC='flavor fwtype_update orchestra_write uninstall webui_build'
+QUICK_STATIC='flavor fwtype_update orchestra_write uninstall webui_build rand_lua media_quality media_stability dual_parse tls_blob_ver media_cookies sweep_timeout supersweep_probe'
 QUICK_FILES='z2r.sh lib/*.sh lua/*.lua orchestra/*.lua webui/cgi-bin/*.cgi webui/cgi-bin/_lib.sh'
 
 selection=""

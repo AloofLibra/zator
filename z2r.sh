@@ -2,6 +2,15 @@
 
 set -e
 
+# Для самоперезапуска меню после обновления файлов zator (z2r_relaunch):
+# аргументы запуска — до обработки --tui, PID основного процесса — чтобы не
+# перезапускаться из сабшелла. Маркер ставит deploy_from_tar, когда деплой
+# заменил z2r.sh или z2r_lib/*.sh; остаток от прошлого процесса снимаем.
+Z2R_SCRIPT_ARGV=("$@")
+Z2R_MAIN_PID="$BASHPID"
+Z2R_DEPLOY_RESTART_MARK="/tmp/z2r-deploy-restart.$$"
+rm -f "$Z2R_DEPLOY_RESTART_MARK" 2>/dev/null || true
+
 Z2R_TUI_MODE=0
 if [ "${1:-}" = --tui ]; then
   if [ "$#" -ne 1 ] || [ ! -t 0 ] || [ ! -t 1 ] || [ -z "${TERM:-}" ] || [ "$TERM" = dumb ]; then
@@ -323,6 +332,8 @@ z2r_exec_external_installer() {
 
 #Определяем путь скрипта, подгружаем функции
 SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+# Абсолютный путь к самому скрипту — для самоперезапуска (z2r_relaunch).
+Z2R_SELF="$SCRIPT_DIR/$(basename -- "$0")"
 
 # --- Миграция zator-контента из $ZAPRET2_ROOT в $ZATOR_ROOT ---
 # Исторически весь zator-контент (z2r_lib, lua, webui, extra_strats, lists, files/fake)
@@ -363,7 +374,7 @@ z2r_migrate_to_zator() {
   # lua-библиотеки самого zapret2 (zapret-lib.lua, zapret-antidpi.lua,
   # zapret-auto.lua), на которые ссылается конфиг. Переносим только наши файлы,
   # каталог и чужие файлы не трогаем.
-  for f in locked.lua sni-pool.lua rst-guard.lua strategy-lock-manager.lua combined-detector.lua silent-drop-detector.lua dns-clone.lua fake-adapt.lua wssize-ramp.lua strategy-validator.sh; do
+  for f in locked.lua sni-pool.lua rst-guard.lua strategy-lock-manager.lua combined-detector.lua silent-drop-detector.lua dns-clone.lua wssize-ramp.lua strategy-validator.sh; do
     src="$ZAPRET2_ROOT/lua/$f"
     [ -f "$src" ] || continue
     if [ ! -e "$ZATOR_ROOT/lua/$f" ]; then
@@ -396,7 +407,6 @@ z2r_migrate_to_zator() {
       -e 's#/opt/zapret2/lua/silent-drop-detector.lua#/opt/zator/lua/silent-drop-detector.lua#g' \
       -e 's#/opt/zapret2/lua/dns-clone.lua#/opt/zator/lua/dns-clone.lua#g' \
       -e 's#/opt/zapret2/lua/sni-pool.lua#/opt/zator/lua/sni-pool.lua#g' \
-      -e 's#/opt/zapret2/lua/fake-adapt.lua#/opt/zator/lua/fake-adapt.lua#g' \
       -e 's#/opt/zapret2/lua/wssize-ramp.lua#/opt/zator/lua/wssize-ramp.lua#g' \
       -e 's#/opt/zapret2/lua/strategy-validator.sh#/opt/zator/lua/strategy-validator.sh#g' \
       -e 's#/opt/zapret2/files/fake#/opt/zator/files/fake#g' \
@@ -664,7 +674,8 @@ RST_GUARD_LUA="$ZATOR_ROOT/lua/rst-guard.lua"
 CIRCULAR_DETECTOR_LUA="$ZATOR_ROOT/lua/combined-detector.lua"
 SILENT_DROP_DETECTOR_LUA="$ZATOR_ROOT/lua/silent-drop-detector.lua"
 DNS_CLONE_LUA="$ZATOR_ROOT/lua/dns-clone.lua"
-FAKE_ADAPT_LUA="$ZATOR_ROOT/lua/fake-adapt.lua"
+RAND_DESYNC_LUA="$ZATOR_ROOT/lua/rand-desync.lua"
+RAND_QUIC_LUA="$ZATOR_ROOT/lua/rand-quic.lua"
 WSSIZE_RAMP_LUA="$ZATOR_ROOT/lua/wssize-ramp.lua"
 STRATEGY_LOCK_MANAGER_LUA="$ZATOR_ROOT/lua/strategy-lock-manager.lua"
 STRATEGY_VALIDATOR_WORKER="$ZATOR_ROOT/lua/strategy-validator.sh"
@@ -704,7 +715,10 @@ circular_runtime_update_from_repo() {
   z2r_download_project_file "$SILENT_DROP_DETECTOR_LUA" "lua/silent-drop-detector.lua" || return 1
   z2r_download_project_file "$DNS_CLONE_LUA" "lua/dns-clone.lua" || return 1
   z2r_download_project_file "$SNI_POOL_LUA" "lua/sni-pool.lua" || return 1
-  z2r_download_project_file "$FAKE_ADAPT_LUA" "lua/fake-adapt.lua" || return 1
+  # ранд-модули ветки exp/rand-tls-quic (стратегии tpl 45-53 и P5 33-38):
+  # config.default подключает их через --lua-init, без файлов демона не старт
+  z2r_download_project_file "$RAND_DESYNC_LUA" "lua/rand-desync.lua" || return 1
+  z2r_download_project_file "$RAND_QUIC_LUA" "lua/rand-quic.lua" || return 1
   # SNI-наборы: sni_zator.txt — проектный (обновляем как есть: google, rkn,
   # будущие секции), sni_user.txt — пользовательский, существующий не
   # перезаписываем (как netrogat.txt); свои секции пользователь ведёт там.
@@ -731,6 +745,18 @@ circular_runtime_update_from_repo() {
   z2r_download_project_file "$STRATEGY_LOCK_MANAGER_LUA" "lua/strategy-lock-manager.lua" || return 1
   z2r_download_project_file "$STRATEGY_VALIDATOR_WORKER" "lua/strategy-validator.sh" || return 1
   chmod +x "$STRATEGY_VALIDATOR_WORKER"
+  # ndm-хук Keenetic обновляем только уже установленный и атомарно, без записи
+  # на флеш при том же содержимом (z2r_download_project_file перезаписывает
+  # всегда): источник качаем в /tmp, заменяет config_keenetic_hook_sync.
+  if [ "${hardware:-}" = keenetic ] && type config_keenetic_hook_sync >/dev/null 2>&1 &&
+     [ -f "${Z2R_KEENETIC_HOOK:-/opt/etc/ndm/netfilter.d/000-zapret2.sh}" ]; then
+    local hook_src="/tmp/z2r-ndm-hook.$$.sh"
+    if ! z2r_download_project_file "$hook_src" "Entware/000-zapret2.sh" ||
+       ! config_keenetic_hook_sync "$hook_src"; then
+      echo -e "${yellow}ndm-хук Keenetic не обновлён, доедет при следующем обновлении из меню.${plain}" >&2
+    fi
+    rm -f "$hook_src"
+  fi
 }
 
 # client-scope-config.lua is a persistent generated state file. Download the
@@ -827,7 +853,7 @@ if [ "$Z2R_TUI_MODE" = 0 ] && [ -f "$ZAPRET2_ROOT/config" ]; then
   fi
   if [ ! -s "$CIRCULAR_DETECTOR_LUA" ] || [ ! -s "$SILENT_DROP_DETECTOR_LUA" ] || \
      [ ! -s "$DNS_CLONE_LUA" ] || [ ! -s "$SNI_POOL_LUA" ] || \
-     [ ! -s "$FAKE_ADAPT_LUA" ] || \
+     [ ! -s "$RAND_DESYNC_LUA" ] || [ ! -s "$RAND_QUIC_LUA" ] || \
      [ ! -s "$STRATEGY_LOCK_MANAGER_LUA" ] || [ ! -s "$STRATEGY_VALIDATOR_WORKER" ]; then
     echo "Не найдены Lua-модули circular. Пытаюсь скачать из репозитория..."
     circular_runtime_update_from_repo || true
@@ -1125,31 +1151,6 @@ z2r_repo_get() {
   z2r_download_project_file "$1" "$2"
 }
 
-# идемпотентный рефреш заголовков штатных fake-файлов (Z2R_FAKE_REFRESH=0 отключает)
-fake_files_refresh() {
-  [ "${Z2R_FAKE_REFRESH:-1}" = "1" ] || return 0
-  [ -d "$ZATOR_ROOT/files/fake" ] || return 0
-  local names="3.bin 4.bin TLS_ClientHello_vk_ru.bin fake_syndata.bin fake_tls_1.bin fake_tls_2.bin fake_tls_3.bin fake_tls_4.bin fake_tls_5.bin fake_tls_6.bin fake_tls_7.bin fake_tls_8.bin tls13_hcaptcha.bin tls_clienthello_1.bin tls_clienthello_10.bin tls_clienthello_11.bin tls_clienthello_12.bin tls_clienthello_13.bin tls_clienthello_14.bin tls_clienthello_15.bin tls_clienthello_16.bin tls_clienthello_17.bin tls_clienthello_18.bin tls_clienthello_2.bin tls_clienthello_2n.bin tls_clienthello_3.bin tls_clienthello_4.bin tls_clienthello_4pda_to.bin tls_clienthello_5.bin tls_clienthello_6a.bin tls_clienthello_7.bin tls_clienthello_9.bin tls_clienthello_activated.bin tls_clienthello_chat_deepseek_com.bin tls_clienthello_google_com_tlsrec.bin tls_clienthello_gosuslugi_ru.bin tls_clienthello_iana_org.bin tls_clienthello_iana_org_bigsize.bin tls_clienthello_max_ru.bin tls_clienthello_rutracker_org_kyber.bin tls_clienthello_sberbank_ru.bin tls_clienthello_vk_com.bin tls_clienthello_vk_com_kyber.bin tls_clienthello_www_google_com.bin tls_clienthello_www_google_com_2.bin tls_hcaptcha_com.bin tls_serverhello_google_com_tls13.bin"
-  local cache="$ZATOR_ROOT/extra_strats/cache"
-  local bak="$cache/fake_orig" log="$cache/fake_refresh.log"
-  mkdir -p "$bak" 2>/dev/null || return 0
-  printf '\026\003\001' > "$cache/.fake_hdr_a" 2>/dev/null || return 0
-  printf '\026\003\003' > "$cache/.fake_hdr_b" 2>/dev/null || return 0
-  local name f
-  for name in $names; do
-    f="$ZATOR_ROOT/files/fake/$name"
-    [ -f "$f" ] || continue
-    head -c 3 "$f" 2>/dev/null | cmp -s - "$cache/.fake_hdr_a" || continue
-    [ -f "$bak/$name" ] || cp -p "$f" "$bak/$name" 2>/dev/null
-    printf '\003' | dd of="$f" bs=1 seek=2 conv=notrunc 2>/dev/null || continue
-    if head -c 3 "$f" 2>/dev/null | cmp -s - "$cache/.fake_hdr_b"; then
-      echo "$(date '+%Y-%m-%d %H:%M:%S') refreshed $name" >> "$log" 2>/dev/null
-    else
-      [ -f "$bak/$name" ] && cp -p "$bak/$name" "$f" 2>/dev/null
-    fi
-  done
-  return 0
-}
 
 get_repo() {
   local fake_archive="/tmp/z2r_fake_files_$$.tar.gz"
@@ -1173,7 +1174,7 @@ get_repo() {
   else
     rst_guard_lua_update_from_repo || true
   fi
-  if [ "${Z2R_GET_REPO_SKIP_EXISTING:-0}" = "1" ] && [ -s "$CIRCULAR_DETECTOR_LUA" ] && [ -s "$SILENT_DROP_DETECTOR_LUA" ] && [ -s "$DNS_CLONE_LUA" ] && [ -s "$SNI_POOL_LUA" ] && [ -s "$FAKE_ADAPT_LUA" ] && [ -s "$STRATEGY_LOCK_MANAGER_LUA" ]; then
+  if [ "${Z2R_GET_REPO_SKIP_EXISTING:-0}" = "1" ] && [ -s "$CIRCULAR_DETECTOR_LUA" ] && [ -s "$SILENT_DROP_DETECTOR_LUA" ] && [ -s "$DNS_CLONE_LUA" ] && [ -s "$SNI_POOL_LUA" ] && [ -s "$RAND_DESYNC_LUA" ] && [ -s "$RAND_QUIC_LUA" ] && [ -s "$STRATEGY_LOCK_MANAGER_LUA" ]; then
     :
   else
     circular_runtime_update_from_repo || return 1
@@ -1226,7 +1227,6 @@ get_repo() {
     }
     rm -f "$fake_archive"
   fi
-  fake_files_refresh
   z2r_repo_get "$ZATOR_ROOT/extra_strats/UDP_YT_list.txt" "extra_strats/UDP/YT/List.txt" || return 1
   z2r_repo_get "$ZATOR_ROOT/extra_strats/TCP_RKN_list.txt" "extra_strats/TCP/RKN/List.txt" || return 1
   # TCP_Custom.txt — пользовательский список: существующий файл не трогаем.
@@ -1785,9 +1785,16 @@ install_zapret_reboot() {
 #Для Entware Keenetic + merlin
 entware_fixes() {
  if [ "$hardware" = "keenetic" ]; then
-  z2r_download_project_file "$ZAPRET2_ROOT/init.d/sysv/zapret2" "Entware/zapret" || return 1
-  chmod +x "$ZAPRET2_ROOT/init.d/sysv/zapret2"
-  echo "Права выданы $ZAPRET2_ROOT/init.d/sysv/zapret2"
+  # Нативный init форка с меткой Z2R_INIT_API самодостаточен для zator
+  # (bind-fix, модули ядра, start-fw4/6) — оверлей не ставим, иначе копия
+  # устаревает с каждым релизом форка. Official и старый форк метки не несут.
+  if type config_keenetic_init_native_ok >/dev/null 2>&1 && config_keenetic_init_native_ok "$ZAPRET2_ROOT/init.d/sysv/zapret2"; then
+    echo -e "${green}init Keenetic самодостаточен (Z2R_INIT_API), оверлей не требуется.${plain}"
+  else
+    z2r_download_project_file "$ZAPRET2_ROOT/init.d/sysv/zapret2" "Entware/zapret" || return 1
+    chmod +x "$ZAPRET2_ROOT/init.d/sysv/zapret2"
+    echo "Права выданы $ZAPRET2_ROOT/init.d/sysv/zapret2"
+  fi
   if [ -f /opt/etc/ndm/netfilter.d/000-zapret.sh ] \
      && grep -q 'zapret2' /opt/etc/ndm/netfilter.d/000-zapret.sh 2>/dev/null; then
     rm -fv /opt/etc/ndm/netfilter.d/000-zapret.sh
@@ -2574,6 +2581,54 @@ z2r_show_error_journal() {
     echo ""
     echo -e "${yellow}Источник: $ZATOR_ROOT/z2r_lib/zapret2-watchdog.log, последние 15 событий. Если пусто — watchdog не установлен или ещё ничего не ловил.${plain}"
   fi
+  # Журнал ndm-хука (только Keenetic): хук восстанавливает правила zapret2
+  # после пересборок firewall, которые ndm делает каждые 30 минут. В журнал
+  # попадают только restore и fail ; здесь показываются одни сбои — строки
+  # restore штатны и в меню ошибок не нужны.
+  if [ "${hardware:-}" = keenetic ] && grep -q ' fail ' /tmp/z2r-hook.log 2>/dev/null; then
+    echo ""
+    echo "--- Хук firewall не смог восстановить правила zapret2 ---"
+    grep ' fail ' /tmp/z2r-hook.log | tail -10
+    echo ""
+    echo -e "${yellow}После пересборки firewall Keenetic правила не восстановились за три попытки : в эти моменты обход мог лежать. Что именно не вставало — после «last:». Пришлите /tmp/z2r-hook.log и /tmp/z2r-hook.log.restore в поддержку.${plain}"
+  fi
+}
+
+# Самоперезапуск меню после обновления файлов zator (просьба владельца): bash
+# один раз загружает z2r.sh и z2r_lib/*.sh, поэтому после деплоя релиза из п.5
+# меню продолжает работать со старыми функциями, пока пользователь не выйдет и
+# не зайдёт снова, а подсказку «перезапустите меню» мало кто читает. Процесс
+# заменяет сам себя (exec): тот же сценарий, тот же интерпретатор и те же
+# аргументы запуска — ровно как выход и повторный вход. EXIT-ловушка при exec
+# не срабатывает, поэтому терминал TUI и его блокировку возвращаем вручную.
+# Новый z2r.sh и библиотеки проверяем синтаксисом: битый релиз не должен
+# выкидывать пользователя в shell — тогда меню продолжает работать на старом
+# коде, как и раньше. В сабшелле exec заменил бы только его — там только
+# подсказка. Маркер ставит deploy_from_tar (deploy_post_apply).
+Z2R_RELAUNCH_HINT='Файлы zator обновлены — выйдите из меню и запустите z2r заново, чтобы они применились.'
+z2r_relaunch() {
+    local self="${Z2R_SELF:-}" f broken=""
+    if [ "$BASHPID" != "${Z2R_MAIN_PID:-}" ] || [ -z "$self" ] || [ ! -f "$self" ]; then
+        echo -e "${yellow}${Z2R_RELAUNCH_HINT}${plain}"
+        return 0
+    fi
+    [ -z "${LIB_DIR:-}" ] || for f in "$LIB_DIR"/*.sh; do
+        [ -f "$f" ] || continue
+        "$BASH" -n "$f" 2>/dev/null || broken="$broken ${f##*/}"
+    done
+    if ! "$BASH" -n "$self" 2>/dev/null; then
+        broken="$broken ${self##*/}"
+    fi
+    if [ -n "$broken" ]; then
+        echo -e "${red}Меню не перезапущено: обновлённые файлы не проходят проверку синтаксиса —${broken}${plain}"
+        echo -e "${yellow}${Z2R_RELAUNCH_HINT}${plain}"
+        return 0
+    fi
+    if type tui_restore >/dev/null 2>&1; then tui_restore || true; fi
+    if type tui_unlock >/dev/null 2>&1; then tui_unlock || true; fi
+    echo -e "${yellow}Файлы zator обновлены — перезапускаю меню, чтобы они применились.${plain}"
+    sleep 2
+    exec "$BASH" "$self" "${Z2R_SCRIPT_ARGV[@]}"
 }
 
 get_menu() {
@@ -2611,6 +2666,7 @@ get_menu() {
       for menu_file in "$ZAPRET2_ROOT/config" "$ZAPRET2_ROOT/config.default" "$menu_bin" \
           "$ORCH_LOCK_FILE" "$ORCH_DIR/locked.manual.tsv" /tmp/nfqws2_1.err \
           "${DEPLOY_VERSION_FILE:-}" "${DEPLOY_LATEST_FILE:-}" "${DEPLOY_CACHE_DIR:-}/sources.env" \
+          "$(z2r_media_cookies_file 2>/dev/null)" \
           "$ZATOR_ROOT/webui/run-webui.sh"; do
         [[ ! -e $menu_file ]] || menu_files+=("$menu_file")
       done
@@ -2633,6 +2689,7 @@ get_menu() {
         "$ORCH_LOCK_FILE"|"$ORCH_DIR/locked.manual.tsv") group=locks ;;
         "$menu_bin") group=bin ;;
         /tmp/nfqws2_1.err) group=err ;;
+        "$(z2r_media_cookies_file 2>/dev/null)") group=ytcookie ;;
         *) group=deploy ;;
       esac
       menu_stamp[$group]+="$menu_file|$meta"$'\n'
@@ -2690,7 +2747,13 @@ get_menu() {
         MENU_ERR_STATE="${red} (ошибок: ${MENU_ERR_N})${yellow}"
       fi
     fi
-    for group in config default locks bin err deploy; do menu_previous[$group]=${menu_stamp[$group]:-}; done
+    if (( refresh )) || [[ ${menu_stamp[ytcookie]:-} != "${menu_previous[ytcookie]:-}" ]]; then
+      MENU_YT_COOKIES="нет"
+      if type z2r_media_cookies_menu_text >/dev/null 2>&1; then
+        MENU_YT_COOKIES="$(z2r_media_cookies_menu_text)" || MENU_YT_COOKIES="нет"
+      fi
+    fi
+    for group in config default locks bin err deploy ytcookie; do menu_previous[$group]=${menu_stamp[$group]:-}; done
     if [[ "$Z2R_TUI_MODE" == 0 || ${tui_console_epoch:-0} != "$stats_epoch" ]] || (( SECONDS - tui_main_stats_at >= 5 )); then
       stats_epoch=${tui_console_epoch:-0}; tui_main_stats_at=$SECONDS
       MENU_UPTIME="$(platform_uptime_text)" || MENU_UPTIME="неизвестно"
@@ -2758,6 +2821,7 @@ ${Fcyan}19.${yellow} Доп. настройки (reasm, WG, QUIC-fakes, keenetic
 ${Fcyan}20.${yellow} Управление портами NFQWS2 (TCP/UDP). Сейчас: ${plain}[${MENU_PORTS}]${yellow}
 ${Fcyan}21.${yellow} Управление бэкапами (создание/восстановление/удаление архивов)
 ${Fcyan}23.${yellow} Client scopes (Beta): разные стратегии разным устройствам по IP. Сейчас: ${plain}[${MENU_CLIENT_SCOPE}]${yellow}
+${Fcyan}24.${yellow} YouTube-куки для медиа-проверок (обход бот-проверки). Сейчас: ${plain}[${MENU_YT_COOKIES}]${yellow}
 ${Fcyan}666.${yellow} Ошибки nfqws2 — журнал последнего запуска${MENU_ERR_STATE}
 ${Fcyan}777.${yellow} Активировать zeefeer premium (Нажимать только Valery ProD, avg97, Xoz, GeGunT, blagodarenya, mikhyan, Xoz, andric62, Whoze, Necronicle, Andrei_5288515371, Nomand, Dina_turat, Nergalss, Александру, АлександруП, vecheromholodno, ЕвгениюГ, Dyadyabo, skuwakin, izzzgoy, Grigaraz, Reconnaissance, comandante1928, umad, rudnev2028, rutakote, railwayfx, vtokarev1604, Grigaraz, a40letbezurojaya и subzeero452 и остальным поддержавшим проект. Но если очень хочется - можно нажать и другим)${plain}"
     main_items+=$'\n'"${Bred}${Fplain}17. Не знаешь, с чего начать? Есть проблемы? Жми сюда!${plain}"
@@ -2822,6 +2886,10 @@ CPU: -
   "23")
     toggle_client_scope_mode || true
     pause_enter
+    ;;
+
+  "24")
+    cookies_youtube_submenu
     ;;
 
   "3")
@@ -3211,6 +3279,9 @@ while true; do
  # Выбор блобов (maxru + слоты z2r_prof_N) из blob_files.tsv — тоже переживает.
  if type blob_files_apply >/dev/null 2>&1; then
   blob_files_apply "$ZAPRET2_ROOT/config.default" || true
+ fi
+ if type blob_vers_apply_file >/dev/null 2>&1; then
+   blob_vers_apply_file "$ZAPRET2_ROOT/config.default" || true
  fi
 
  #Для x-wrt
