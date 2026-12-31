@@ -15,7 +15,7 @@ ui_new_year() {
     *) return 0 ;;
   esac
 
-  local size rows cols roll scene=tree i
+  local size rows cols roll scene=tree i early_enter=0
   size=$(stty size 2>/dev/null) || return 0
   read -r rows cols <<< "$size"
   (( rows >= 20 && cols >= 35 )) || return 0
@@ -34,17 +34,18 @@ ui_new_year() {
     1) scene=skeleton ;;
   esac
 
+  # Bash read поддерживает доли секунды независимо от сборки BusyBox sleep.
   printf 'Проверка состояния nfqws2… '
-  sleep 0.22
+  if _ui_new_year_wait_enter 0.22; then early_enter=1; fi
   printf '\e[32mOK\e[0m\nПроверка новогоднего настроения… '
-  sleep 0.28
+  if (( ! early_enter )) && _ui_new_year_wait_enter 0.28; then early_enter=1; fi
   printf '\e[31mFAILED\e[0m\nОбнаружено критическое отсутствие праздника.\n'
-  sleep 0.22
+  if (( ! early_enter )) && _ui_new_year_wait_enter 0.22; then early_enter=1; fi
   printf 'Применение стратегии обхода…\n'
-  sleep 0.22
+  if (( ! early_enter )) && _ui_new_year_wait_enter 0.22; then early_enter=1; fi
   printf '\n\e[36m%s\e[0m\n\n\e[1;33m🎄 С Новым 2027 годом!\e[0m\n' '--lua-desync=dedmoroz:repeats=2027'
   printf 'Enter — в главное меню\n'
-  if [[ $scene == tree ]] || ! _ui_new_year_clip "$scene" "$rows" "$cols"; then
+  if (( ! early_enter )) && { [[ $scene == tree ]] || ! _ui_new_year_clip "$scene" "$rows" "$cols"; }; then
     printf '\n'
     for ((i=0; ; i++)); do
       (( i == 0 )) || printf '\e[9A'
@@ -59,7 +60,7 @@ ui_new_year() {
 # Таймаут задаёт темп кадров; обычные клавиши не закрывают заставку.
 _ui_new_year_wait_enter() {
   local key
-  if IFS= read -rsn 1 -t 0.09 key; then
+  if IFS= read -rsn 1 -t "${1:-0.09}" key; then
     [[ -z $key || $key == $'\r' ]]
   else
     # EOF при отключении терминала — не оставляем бесконечный цикл без ввода.
