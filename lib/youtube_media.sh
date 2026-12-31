@@ -181,8 +181,13 @@ z2r_media_cookies_file() {
 }
 
 # Разбор файла кук. stdout: "<cmode> <sapisid01>" (none|header|netscape, 0|1).
-# Глобальные _Z2R_MEDIA_COOKIE_SID (секрет, наружу не печатать) и
+# Глобальные: _Z2R_MEDIA_COOKIE_MODE (none|header|netscape),
+# _Z2R_MEDIA_COOKIE_SID (секрет, наружу не печатать) и
 # _Z2R_MEDIA_COOKIE_LINE (строка для -H Cookie в header-режиме).
+# ВАЖНО: вызов через $(...) оставляет stdout-строку, но ГЛОБАЛИ умирают в
+# subshell — вызывающему, которому нужны значения (z2r_media_api), звать
+# БЕЗ command substitution, stdout в /dev/null (ревью PR #92: строка Cookie
+# распознавалась, но заголовок так и не отправлялся).
 # Формат: Netscape cookies.txt (строки с табами, '#'-комментарии) → curl -b
 # файл; строка заголовка Cookie (копипаста из браузера, возможен префикс
 # "Cookie:") → curl -H. Смешивать нельзя: curl -b со строкой вместо файла
@@ -190,6 +195,7 @@ z2r_media_cookies_file() {
 z2r_media_cookies_parse() {
     local cf="$1" first sid
     _Z2R_MEDIA_COOKIE_SID=""; _Z2R_MEDIA_COOKIE_LINE=""
+    _Z2R_MEDIA_COOKIE_MODE=none
     [ -s "$cf" ] || { printf 'none 0\n'; return 0; }
     local cmode=header
     while IFS= read -r first; do
@@ -204,6 +210,7 @@ z2r_media_cookies_parse() {
     esac
     case "$sid" in ''|*[!a-zA-Z0-9_-]*) sid="" ;; esac
     _Z2R_MEDIA_COOKIE_SID=$sid
+    _Z2R_MEDIA_COOKIE_MODE=$cmode
     if [ "$cmode" = header ]; then
         first=${first#Cookie: }; first=${first#cookie: }
         case "$first" in *=*) ;; *) first="" ;; esac
@@ -247,24 +254,37 @@ z2r_media_api() {
     # youtube-dl: Authorization: SAPISIDHASH <unixtime>_<sha1hex> от строки
     # "<unixtime> <SAPISID> https://www.youtube.com"; без sha1sum остаётся
     # голый Cookie-заголовок. Файл НЕ входит в z2r_backup_state_files.
-    local cf st ts h
+    local cf="" ts="" h="" ca="" kflag="-k"
     cf=$(z2r_media_cookies_file)
     if [ -s "$cf" ]; then
-        st=$(z2r_media_cookies_parse "$cf")
-        case "${st#* }" in
-            1)
-                ts=$(date +%s)
-                h=$(printf '%s %s %s' "$ts" "$_Z2R_MEDIA_COOKIE_SID" 'https://www.youtube.com' | sha1sum 2>/dev/null | cut -d' ' -f1)
-                case "$h" in ''|*[!0-9a-f]*) h="" ;; esac
-                [ -z "$h" ] || set -- "$@" -H "Authorization: SAPISIDHASH ${ts}_${h}" ;;
-        esac
-        case "${st%% *}" in
+        # Парсер в ТОЙ ЖЕ оболочке (stdout гасим): вызов через $(...) оставлял
+        # строку статуса, но убивал глобали _Z2R_MEDIA_COOKIE_* — строка Cookie
+        # и SAPISIDHASH не попадали в запрос (ревью PR #92).
+        z2r_media_cookies_parse "$cf" >/dev/null
+        if [ -n "$_Z2R_MEDIA_COOKIE_SID" ]; then
+            ts=$(date +%s)
+            h=$(printf '%s %s %s' "$ts" "$_Z2R_MEDIA_COOKIE_SID" 'https://www.youtube.com' | sha1sum 2>/dev/null | cut -d' ' -f1)
+            case "$h" in ''|*[!0-9a-f]*) h="" ;; esac
+            [ -z "$h" ] || set -- "$@" -H "Authorization: SAPISIDHASH ${ts}_${h}"
+        fi
+        case "${_Z2R_MEDIA_COOKIE_MODE:-}" in
             netscape) set -- "$@" -b "$cf" ;;
             header) [ -z "$_Z2R_MEDIA_COOKIE_LINE" ] || set -- "$@" -H "Cookie: $_Z2R_MEDIA_COOKIE_LINE" ;;
         esac
         set -- "$@" -H 'Origin: https://www.youtube.com' -H 'Referer: https://www.youtube.com/'
+        # Запрос несёт учётные данные (куки/SAPISIDHASH) — проверку сертификата
+        # НЕ отключаем и без неё не повторяем (ревью PR #92); -k остаётся только
+        # анонимным запросам (сетевая политика netcheck). На Entware
+        # компилированный путь CA у curl бывает несуществующим (бандл лежит
+        # в /opt/etc/ssl/certs) — подсунем найденный бандл явно.
+        kflag=""
+        for ca in /opt/etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem; do
+            [ -f "$ca" ] || continue
+            set -- "$@" --cacert "$ca"
+            break
+        done
     fi
-    _z2r_media_curl "${output%/*}" 262144 "$output" -q "${Z2R_MEDIA_FAMILY:--4}" --noproxy '*' --proto '=https' -s -k --connect-timeout 5 --max-time 15 \
+    _z2r_media_curl "${output%/*}" 262144 "$output" -q "${Z2R_MEDIA_FAMILY:--4}" --noproxy '*' --proto '=https' -s $kflag --connect-timeout 5 --max-time 15 \
         --max-filesize 262144 -A "$(z2r_media_ua)" \
         -H 'Content-Type: application/json' -H 'X-Goog-Api-Format-Version: 2' \
         --data-binary "@$request" -w '%{http_code}' "$url" "$@" 2>/dev/null
