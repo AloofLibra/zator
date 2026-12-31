@@ -1276,29 +1276,34 @@ api_blob_vers_json() {
   printf '%s' "$out"
 }
 
+# value = "" | "global" (сброс строки) | 01|02|03|alt|orig.
+# profile = конкретный TLS-профиль | all (перезаписать индивидуальные —
+# зеркало CLI tls_blob_vers_profile_pick/tls_blob_vers_all_pick).
 api_tls_blob_ver_set() {
-  local profile="$PARAM_PROFILE" value="$PARAM_VALUE"
+  local profile="${PARAM_PROFILE:-}" value="${PARAM_VALUE:-}"
   local cfg="/opt/zapret2/config"
-  local known=0
-  for p in $(blob_vers_supported_profiles); do
-    [ "$p" = "$profile" ] && known=1
-  done
-  if [ "$profile" != "all" ] && [ "$known" != 1 ]; then
-    send_error "400 Bad Request" "Некорректный профиль: $profile"
-  fi
-  if [ -z "$value" ] || [ "$value" = "global" ]; then
-    for p in $(blob_vers_supported_profiles); do
-      blob_vers_clear "$p"
-    done
+  local known=0 p
+
+  while read -r p; do [ "$p" = "$profile" ] && known=1; done < <(blob_vers_supported_profiles)
+  [ "$profile" = "all" ] || [ "$known" = 1 ] || send_error "400 Bad Request" "Некорректный профиль: $profile"
+
+  if [ "$profile" = "all" ]; then
+    if [ -z "$value" ] || [ "$value" = "global" ]; then
+      while read -r p; do blob_vers_clear "$p" || send_error "500 Internal Server Error" "Не удалось сбросить сигнатуру"; done < <(blob_vers_supported_profiles)
+    else
+      blob_vers_valid "$value" || send_error "400 Bad Request" "Некорректная версия: 01|02|03|alt|orig"
+      while read -r p; do blob_vers_set "$p" "$value" || send_error "500 Internal Server Error" "Не удалось сохранить"; done < <(blob_vers_supported_profiles)
+    fi
+  elif [ -z "$value" ] || [ "$value" = "global" ]; then
+    blob_vers_clear "$profile" || send_error "500 Internal Server Error" "Не удалось сбросить сигнатуру"
   else
-    blob_vers_valid "$value" || send_error "400 Bad Request" "Некорректная версия: 01|02|03|04|orig"
-    for p in $(blob_vers_supported_profiles); do
-      blob_vers_set "$p" "$value" || send_error "500 Internal Server Error" "Не удалось сохранить"
-    done
+    blob_vers_valid "$value" || send_error "400 Bad Request" "Некорректная версия: 01|02|03|alt|orig"
+    blob_vers_set "$profile" "$value" || send_error "500 Internal Server Error" "Не удалось сохранить"
   fi
   blob_vers_apply_file "$cfg"
   _service_apply_restart
-    send_json "200 OK" "\"ok\":true,\"restarted\":$_SERVICE_RESTARTED,\"restart_required\":true}"
+  telemetry_notify
+  send_json "200 OK" "{\"ok\":true,\"restarted\":$_SERVICE_RESTARTED,\"restart_required\":true}"
 }
 
 api_clone_size_sizes_json() {

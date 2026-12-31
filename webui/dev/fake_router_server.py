@@ -2089,19 +2089,19 @@ class FakeRouterState:
         if profile == "all":
             if value in ("", "global"):
                 self.blob_vers = {}
-            elif value in ("01", "02", "03", "04", "orig"):
+            elif value in ("01", "02", "03", "alt", "orig"):
                 for p in BLOB_PROFILE_IDS:
                     self.blob_vers[p] = value
             else:
-                raise ValueError("Некорректная версия: 01|02|03|04|orig")
+                raise ValueError("Некорректная версия: 01|02|03|alt|orig")
             return {"ok": True, "restarted": True, "restart_required": True}
         if profile not in BLOB_PROFILE_IDS:
             raise ValueError("Некорректный профиль: {0}".format(profile))
         if value in ("", "global"):
             self.blob_vers.pop(profile, None)
             return {"ok": True, "restarted": True, "restart_required": True}
-        if value not in ("01", "02", "03", "04", "orig"):
-            raise ValueError("Некорректная версия: 01|02|03|04|orig")
+        if value not in ("01", "02", "03", "alt", "orig"):
+            raise ValueError("Некорректная версия: 01|02|03|alt|orig")
         self.blob_vers[profile] = value
         return {"ok": True, "restarted": True, "restart_required": True}
 
