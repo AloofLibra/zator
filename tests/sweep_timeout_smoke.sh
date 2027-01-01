@@ -18,7 +18,11 @@
 #   3. netcheck.sh env-guard: экспортированные 30/60 переживают source,
 #      без окружения — дефолты 5/10;
 #   4. статика: оба вызова применяют сеттер после диалога, фоновый re-exec
-#      доносит переменные явно.
+#      доносит переменные явно;
+#   5. бюджеты медиа/QUIC-зондов от ручки (z2r_media_probe_timeouts):
+#      connect следует T (кейс пользователя: T=10, а пробы умирали ровно
+#      на 5.00 с — жёсткий connect-timeout), данные — 2T с полами 5/15;
+#      оба зонда берут флаги из хелпера, не из литералов.
 #
 # Изоляция: всё во временной папке, без сети и /opt.
 # Запуск:  bash tests/sweep_timeout_smoke.sh
@@ -89,6 +93,39 @@ grep -q 'z2r_tls_timeouts_set "$ans"' "$TMP/dialog.sh" \
 grep -q 'export Z2R_TLS_MAX_TIME' "$ROOT/lib/supersweep_probe.sh" \
   && ok "supersweep_probe: фоновый re-exec доносит таймаут явно" \
   || bad "supersweep_probe: нет явного экспорта таймаута в фон"
+
+# --- 5. Бюджеты медиа/QUIC-зондов от ручки (z2r_media_probe_timeouts) -------
+# env не умеет звать шелл-функции — кейсы в subshell с unset.
+res="$( (unset Z2R_TLS_MAX_TIME Z2R_MEDIA_CONNECT_TIMEOUT Z2R_MEDIA_MAX_TIME; z2r_media_probe_timeouts) )"
+[ "$res" = "5 15" ] && ok "зонды: дефолт 5/15" || bad "зонды: дефолт => '$res'"
+res="$( (unset Z2R_MEDIA_CONNECT_TIMEOUT Z2R_MEDIA_MAX_TIME; Z2R_TLS_MAX_TIME=10 z2r_media_probe_timeouts) )"
+[ "$res" = "10 20" ] \
+  && ok "зонды: T=10 (кейс пользователя) => connect 10, данные 20" \
+  || bad "зонды: T=10 => '$res' (пробы умирали бы на 5.00 с)"
+res="$( (unset Z2R_MEDIA_CONNECT_TIMEOUT Z2R_MEDIA_MAX_TIME; Z2R_TLS_MAX_TIME=3 z2r_media_probe_timeouts) )"
+[ "$res" = "5 15" ] && ok "зонды: T=3 => пол 5/15 (не сужаем)" || bad "зонды: T=3 => '$res'"
+res="$( (unset Z2R_MEDIA_CONNECT_TIMEOUT Z2R_MEDIA_MAX_TIME; Z2R_TLS_MAX_TIME=40 z2r_media_probe_timeouts) )"
+[ "$res" = "40 80" ] && ok "зонды: T=40 => 40/80" || bad "зонды: T=40 => '$res'"
+res="$( (unset Z2R_MEDIA_CONNECT_TIMEOUT Z2R_MEDIA_MAX_TIME; Z2R_TLS_MAX_TIME=abc z2r_media_probe_timeouts) )"
+[ "$res" = "5 15" ] && ok "зонды: мусор в T => 5/15" || bad "зонды: мусор => '$res'"
+res="$(Z2R_TLS_MAX_TIME=10 Z2R_MEDIA_CONNECT_TIMEOUT=7 Z2R_MEDIA_MAX_TIME=33 z2r_media_probe_timeouts)"
+[ "$res" = "7 33" ] && ok "зонды: env-оверрайды поверх T" || bad "зонды: оверрайды => '$res'"
+
+# оба зонда берут флаги из переменных, а не из литералов 5/15
+for spec in "lib/youtube_media.sh:z2r_media_probe" "lib/quic_media.sh:z2r_quic_probe"; do
+  f="${spec%%:*}"; fn="${spec##*:}"
+  sed -n "/^${fn}() (/,/^)/p" "$ROOT/$f" > "$TMP/probe.sh"
+  [ -s "$TMP/probe.sh" ] || { bad "$fn не извлечена"; continue; }
+  grep -q -- '--connect-timeout "$media_ct" --max-time "$media_mt"' "$TMP/probe.sh" \
+    && ok "$fn: таймауты из \$media_ct/\$media_mt" \
+    || bad "$fn: curl всё ещё на литеральных таймаутах"
+  grep -q -- '--connect-timeout 5 --max-time 15' "$TMP/probe.sh" \
+    && bad "$fn: остался литерал --connect-timeout 5 --max-time 15" \
+    || ok "$fn: литерала 5/15 нет"
+  grep -q 'type -t z2r_media_probe_timeouts' "$TMP/probe.sh" \
+    && ok "$fn: guard отдельного source (дефолты 5/15)" \
+    || bad "$fn: нет guard'а на отсутствие netcheck"
+done
 
 echo "----"
 echo "pass=$pass fail=$fail"

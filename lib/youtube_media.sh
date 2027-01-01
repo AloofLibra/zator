@@ -923,6 +923,7 @@ z2r_media_probe() (
     local url_override="${6:-}" redirects="${7:-2}" offset_fix="${8:-}"
     local length mime host expire offset end row rc pid before after state reason headers
     local reader="" task body=/dev/null
+    local media_ct media_mt
     local code bytes tcp tls ttfb total speed location url_override="${6:-}" redirects="${7:-2}" config="$dir/$kind.curl"
     case "$kind" in audio|video) ;; *) return 1 ;; esac
     case "$count" in ''|*[!0-9]*) return 1 ;; esac
@@ -941,6 +942,13 @@ z2r_media_probe() (
     case "$offset_fix" in ''|*[!0-9]*) ;; *) offset="$offset_fix" ;; esac
     [ "$offset" -le $((length - count)) ] || offset=$((length - count))
     end=$((offset + count - 1))
+    # Таймауты зонда — от выбранного в диалоге таймаута проверок
+    # (z2r_media_probe_timeouts в netcheck): connect-фаза следует T.
+    # Отдельный source модуля без netcheck — прежние дефолты 5/15.
+    media_ct=5; media_mt=15
+    if [ "$(type -t z2r_media_probe_timeouts)" = function ]; then
+        IFS=' ' read -r media_ct media_mt <<< "$(z2r_media_probe_timeouts)"
+    fi
     # Один владелец FIFO/EXIT cleanup на всю цепочку перенаправлений.
     while :; do
         if ! z2r_media_fresh "$dir"; then printf 'UNKNOWN|expired|0|000|0|0|0|0|0|0\n'; return 0; fi
@@ -980,7 +988,7 @@ z2r_media_probe() (
         curl -q -k "${Z2R_MEDIA_FAMILY:--4}" --noproxy '*' --proto '=https' --http1.1 -s \
             --config "$config" -A "$(z2r_media_ua)" "$@" \
             --range "$offset-$end" --max-filesize "$count" --limit-rate 2M \
-            --connect-timeout 5 --max-time 15 --speed-limit 1024 --speed-time 10 \
+            --connect-timeout "$media_ct" --max-time "$media_mt" --speed-limit 1024 --speed-time 10 \
             -D "$dir/headers" -o "$body" \
             -w '%{http_code}|%{size_download}|%{time_connect}|%{time_appconnect}|%{time_starttransfer}|%{time_total}|%{speed_download}' \
             > "$dir/metrics" 2>/dev/null </dev/null &

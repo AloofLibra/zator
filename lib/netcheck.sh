@@ -51,6 +51,23 @@ z2r_tls_timeouts_set() {
     export Z2R_TLS_MAX_TIME Z2R_TLS_DL_MAX_TIME
 }
 
+# Бюджеты медиа/QUIC-зондов от выбранного в диалоге таймаута проверок.
+# stdout: "<connect> <max>". Connect-фаза следует T (живой кейс пользователя:
+# T=10 в диалоге, шапка прогона честно писала «таймаут 10 сек», а медиа-ступени
+# умирали ровно на 5.00 с «соединение не установлено» — жёсткий connect-timeout
+# срезал повторный SYN до наступления выбранных 10 с; при дропающих SYN
+# стратегиях повторное рукопожатие ложится на ~6-7 с). Данные — 2T с прежним
+# минимумом 15 (4 МиБ на придушенном wssize-канале); ни одно T не сужает
+# прежние 5/15. Оверрайды окружения: Z2R_MEDIA_CONNECT_TIMEOUT /
+# Z2R_MEDIA_MAX_TIME (тесты и спец-случаи).
+z2r_media_probe_timeouts() {
+    local t="${Z2R_TLS_MAX_TIME:-5}" ct mt
+    case "$t" in ''|*[!0-9]*) t=5 ;; esac
+    ct=5; [ "$t" -le 5 ] || ct="$t"
+    mt=$((t * 2)); [ "$mt" -ge 15 ] || mt=15
+    printf '%s %s\n' "${Z2R_MEDIA_CONNECT_TIMEOUT:-$ct}" "${Z2R_MEDIA_MAX_TIME:-$mt}"
+}
+
 # --- IPv6 ---
 
 # rc: 0 = v6 есть. Z2R_IPV6_AVAILABLE=1|0 — явный override (тесты, изолированный

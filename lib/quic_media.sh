@@ -254,6 +254,7 @@ z2r_quic_probe() (
     local dir="$1" kind="$2" count="$3" offset="$4"
     local length mime host expire end rc pid curl_bin ca
     local code ver bytes tcp tls ttfb total speed state reason range_valid
+    local media_ct media_mt
     local url_override="${5:-}" redirects="${6:-2}" config
     # Файловые суффиксы семей: параллельные v4/v6 пробы не должны
     # перезаписывать метрики и заголовки друг друга.
@@ -276,6 +277,13 @@ z2r_quic_probe() (
     # subshell, обычным переменным окружения ничего не достаётся.
     if ca="$(z2r_quic_ca_bundle)"; then export CURL_CA_BUNDLE="$ca"; fi
     # Один владелец EXIT cleanup на всю цепочку перенаправлений.
+    # Таймауты зонда — от выбранного в диалоге таймаута проверок
+    # (z2r_media_probe_timeouts в netcheck): connect-фаза следует T.
+    # Отдельный source модуля без netcheck — прежние дефолты 5/15.
+    media_ct=5; media_mt=15
+    if [ "$(type -t z2r_media_probe_timeouts)" = function ]; then
+        IFS=' ' read -r media_ct media_mt <<< "$(z2r_media_probe_timeouts)"
+    fi
     trap '{ [ -z "${pid:-}" ] || { kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; }
         rm -f "$dir/quic-curl.conf$fs" "$headers" "$metrics"; } 2>/dev/null' EXIT
     trap 'exit 130' INT
@@ -294,7 +302,7 @@ z2r_quic_probe() (
         "$curl_bin" -q "${Z2R_MEDIA_FAMILY:--4}" --noproxy '*' --http3-only -s \
             --config "$config" -A "$(z2r_quic_probe_ua)" \
             --range "$offset-$end" --max-filesize "$count" --limit-rate 2M \
-            --connect-timeout 5 --max-time 15 --speed-limit 1024 --speed-time 10 \
+            --connect-timeout "$media_ct" --max-time "$media_mt" --speed-limit 1024 --speed-time 10 \
             -D "$headers" -o /dev/null \
             -w '%{http_code}|%{size_download}|%{http_version}|%{time_connect}|%{time_appconnect}|%{time_starttransfer}|%{time_total}|%{speed_download}' \
             > "$metrics" 2>/dev/null </dev/null &
